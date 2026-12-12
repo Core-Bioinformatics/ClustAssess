@@ -12,6 +12,7 @@
 #'
 #' @export
 ui_landing_page <- function(id) {
+    require_optional_packages(c("shiny", "shinyLP"), "ui_landing_page()")
     ns <- shiny::NS(id)
     shiny::tabPanel("Home",
         icon = shiny::icon("home"),
@@ -141,37 +142,39 @@ ui_landing_page <- function(id) {
 #'
 #' @export
 server_landing_page <- function(id, height_ratio, dimension, parent_session, organism = "hsapiens") {
+    require_optional_packages(c("shiny", "rhdf5"), "server_landing_page()")
     shiny::moduleServer(
         id,
         function(input, output, session) {
+            env <- get_session_env(session)
             print(paste(Sys.time(), "landing - loading"))
-            ggplot2::theme_set(ggplot2::theme_classic())
-            add_env_variable("full_version", file.exists("stability.h5"))
-            if (pkg_env$full_version) {
-                add_env_variable("feature_ordering", rhdf5::h5read("stability.h5", "feature_ordering"))
+            add_env_variable("full_version", file.exists("stability.h5"), session)
+            add_env_variable("confirmed_clustering_rv", shiny::reactiveVal(NULL), session)
+            if (env$full_version) {
+                add_env_variable("feature_ordering", rhdf5::h5read("stability.h5", "feature_ordering"), session)
             }
 
             if ("genes" %in% rhdf5::h5ls("expression.h5")$name) {
                 genes <- rhdf5::h5read("expression.h5", "genes")
                 index <- seq_along(genes)
                 names(index) <- genes
-                add_env_variable("genes", index)
+                add_env_variable("genes", index, session)
             } else { # for backwards-compatibility purposes
                 genes <- rhdf5::h5read("expression.h5", "genes_of_interest")
                 index <- seq_along(genes)
                 names(index) <- genes
-                add_env_variable("genes_of_interest", index)
+                add_env_variable("genes_of_interest", index, session)
                 genes <- rhdf5::h5read("expression.h5", "genes_others")
                 index <- seq_along(genes)
                 names(index) <- genes
-                add_env_variable("genes_others", index)
+                add_env_variable("genes_others", index, session)
             }
 
             shiny::observe({
-                gene_names <- if ("genes" %in% names(pkg_env)) {
-                    names(pkg_env$genes)
+                gene_names <- if ("genes" %in% names(env)) {
+                    names(env$genes)
                 } else {
-                    c(names(pkg_env$genes_of_interest), names(pkg_env$genes_others))
+                    c(names(env$genes_of_interest), names(env$genes_others))
                 }
                 gene_dict <- as.list(gene_names)
                 names(gene_dict) <- gene_name_transformation(gene_names)
@@ -181,18 +184,25 @@ server_landing_page <- function(id, height_ratio, dimension, parent_session, org
             rm(genes)
             rm(index)
             # gc()
-            add_env_variable("cells", rhdf5::h5read("expression.h5", "cells"))
-            if (pkg_env$full_version) {
-                add_env_variable("feature_types", names(pkg_env$feature_ordering$original))
+            cells <- as.character(rhdf5::h5read("expression.h5", "cells"))
+            if (env$full_version && "cells" %in% rhdf5::h5ls("stability.h5")$name) {
+                stab_cells <- as.character(rhdf5::h5read("stability.h5", "cells"))
+                if (!identical(stab_cells, cells)) {
+                    stop("Cell ordering in stability.h5 does not match expression.h5.")
+                }
             }
-            add_env_variable("height_ratio", height_ratio)
+            add_env_variable("cells", cells, session)
+            if (env$full_version) {
+                add_env_variable("feature_types", names(env$feature_ordering$original), session)
+            }
+            add_env_variable("height_ratio", height_ratio, session)
 
-            add_env_variable("dimension", dimension)
-            add_env_variable("plt_height", shiny::reactive(floor(pkg_env$height_ratio * pkg_env$dimension()[2])))
-            add_env_variable("plt_width", shiny::reactive(pkg_env$dimension()[1]))
-            add_env_variable("plt_width_half", shiny::reactive(pkg_env$dimension()[1] * 0.43))
+            add_env_variable("dimension", dimension, session)
+            add_env_variable("plt_height", shiny::reactive(floor(env$height_ratio * env$dimension()[2])), session)
+            add_env_variable("plt_width", shiny::reactive(env$dimension()[1]), session)
+            add_env_variable("plt_width_half", shiny::reactive(env$dimension()[1] * 0.43), session)
 
-            if (pkg_env$full_version) {
+            if (env$full_version) {
                 discrete_colors <- rhdf5::h5read("stability.h5", "colors")
                 bxplt_color <- rhdf5::h5read("stability.h5", "feature_stability/colours")
                 discrete_colors[[as.character(length(bxplt_color))]] <- bxplt_color
@@ -201,6 +211,7 @@ server_landing_page <- function(id, height_ratio, dimension, parent_session, org
             }
 
             mtd <- readRDS("metadata.rds")
+            mtd$metadata <- align_cell_table(mtd$metadata, cells, "metadata.rds")
             for (color_options in mtd$metadata_colors) {
                 ncolors <- as.character(length(color_options))
                 discrete_colors[[ncolors]] <- color_options
@@ -230,42 +241,49 @@ server_landing_page <- function(id, height_ratio, dimension, parent_session, org
                 }
             }
 
-            if (!pkg_env$full_version && length(intersect(c("UMAP_1", "UMAP_2"), colnames(mtd$metadata))) == 2) {
+            if (!env$full_version && length(intersect(c("UMAP_1", "UMAP_2"), colnames(mtd$metadata))) == 2) {
                 umap_df <- mtd$metadata[, c("UMAP_1", "UMAP_2"), drop = FALSE]
+                u1 <- umap_df[["UMAP_1"]]
+                u2 <- umap_df[["UMAP_2"]]
+                if (!is.numeric(u1) || !is.numeric(u2) || any(!is.finite(u1)) || any(!is.finite(u2))) {
+                    stop("UMAP_1 and UMAP_2 in metadata.rds must be finite numeric values.")
+                }
+                umap_mat <- cbind(UMAP_1 = as.numeric(u1), UMAP_2 = as.numeric(u2))
+                rownames(umap_mat) <- rownames(mtd$metadata)
                 mtd$metadata <- mtd$metadata[, setdiff(colnames(mtd$metadata), c("UMAP_1", "UMAP_2")), drop = FALSE]
-                stab_obj <- list(umap = umap_df)
-                add_env_variable("stab_obj", stab_obj)
+                stab_obj <- list(umap = umap_mat)
+                add_env_variable("stab_obj", stab_obj, session)
             }
 
-            add_env_variable("metadata", mtd$metadata)
-            add_env_variable("metadata_temp", shiny::reactiveVal(mtd$metadata))
+            add_env_variable("metadata", mtd$metadata, session)
+            add_env_variable("metadata_temp", shiny::reactiveVal(mtd$metadata), session)
             # add_env_variable("metadata_colors", mtd$metadata_colors)
-            add_env_variable("metadata_unique", mtd$metadata_unique)
-            add_env_variable("metadata_unique_temp", shiny::reactiveVal(mtd$metadata_unique))
+            add_env_variable("metadata_unique", mtd$metadata_unique, session)
+            add_env_variable("metadata_unique_temp", shiny::reactiveVal(mtd$metadata_unique), session)
 
-            add_env_variable("discrete_colors", discrete_colors)
-            add_env_variable("organism", organism)
+            add_env_variable("discrete_colors", discrete_colors, session)
+            add_env_variable("organism", organism, session)
 
-            add_env_variable("enable_markers_button", shiny::reactiveVal(-1))
-            add_env_variable("find_markers_button", shiny::reactiveVal(-1))
-            add_env_variable("annotation_button", shiny::reactiveVal(-1))
-            add_env_variable("split_button", shiny::reactiveVal(-1))
+            add_env_variable("enable_markers_button", shiny::reactiveVal(-1), session)
+            add_env_variable("find_markers_button", shiny::reactiveVal(-1), session)
+            add_env_variable("annotation_button", shiny::reactiveVal(-1), session)
+            add_env_variable("split_button", shiny::reactiveVal(-1), session)
             rm(mtd)
 
             shiny::observe({
                 shiny::req(
-                    pkg_env$dimension()[1] > 0,
-                    pkg_env$dimension()[2] > 0
+                    env$dimension()[1] > 0,
+                    env$dimension()[2] > 0
                 )
 
 
-                shiny::showTab("tabset_id", ifelse(pkg_env$full_version, "Dimensionality Reduction", "Comparison"), select = FALSE, session = parent_session)
-                if (pkg_env$full_version) {
+                shiny::showTab("tabset_id", ifelse(env$full_version, "Dimensionality Reduction", "Comparison"), select = FALSE, session = parent_session)
+                if (env$full_version) {
                     shiny::showTab("tabset_id", "Sandbox", select = FALSE, session = parent_session)
                 }
-            }) %>% shiny::bindEvent(pkg_env$dimension(), once = TRUE)
+            }) %>% shiny::bindEvent(env$dimension(), once = TRUE)
 
-            update_gears_width()
+            update_gears_width(session)
             print(paste(Sys.time(), "landing - finished loading"))
         }
     )

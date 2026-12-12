@@ -44,11 +44,28 @@ tradeoffs and measurement requirements.
 - Changed feature-stability (PCA mode), PCA NN-stability, and final
   clustering-stability scheduling to group jobs into balanced worker chunks
   (contiguous seed chunks in `assess_feature_stability()` and
-  `assess_nn_stability()`, strided across resolutions/seeds in
-  `assess_clustering_stability()`), cutting PSOCK scheduling and
-  result-collection overhead while preserving exact nested results and seed
-  order. All memberships for an algorithm in Stage 3 are retained before
-  summarization; progress advances after those jobs finish.
+  `assess_nn_stability()`, strided resolution/seed chunks within bounded
+  resolution batches in `assess_clustering_stability()`), cutting PSOCK
+  scheduling and result-collection overhead while capping Stage 3 peak
+  membership memory to one batch at a time (`1` resolution sequentially,
+  `max(ncores, 4L)` in parallel) and advancing progress per completed batch.
+- Fused UMAP kNN connected-component counting into the UMAP NN-stability pass
+  inside `automatic_stability_assessment(..., include_umap_nn_assessment = TRUE)`
+  so the `uwot::umap` + `RANN::nn2` ensemble runs once instead of twice, with a
+  pure-R `igraph::components()` fallback on uninitialized source-tree PSOCK
+  workers.
+- Rewrote `consensus_cluster()` PAC accumulation (`src/calculate_pac.cpp`) to
+  maintain packed upper-triangular 32-bit integer co-sampling/co-clustering
+  arrays and incremental ambiguity counters rather than allocating and
+  rescanning full $n \times n$ matrices at every repetition.
+- Rewrote `write_objects()` expression filtering and HDF5 serialization as a
+  two-pass bounded-chunk streaming pipeline ($O(\text{chunk\_size} \times n_{\text{cells}})$
+  memory) with transactional sibling-directory staging so failed exports never
+  leave partial project files.
+- Switched Shiny Graph Construction to read only the required `nn_stability`
+  child datasets and precompute ordered hover grids/summaries, and vectorized
+  Sandbox/Comparison JSI computation via contingency tables with independent
+  full marginals.
 - Rewrote `src/wilcox.cpp::wilcox_test()` to clear only touched rank-frequency
   slots per gene (`O(n_unique)` instead of `O(max_rank)` per gene), accumulate
   group-1 counts in a single pass with `long double` tie-variance arithmetic,
@@ -86,6 +103,33 @@ robustness" and these implementation effects:
 
 ## API and options
 
+- Added native C-level Leiden clustering via `igraph::cluster_leiden()` as
+  `clustering_algorithm = 7` (`"Leiden_igraph"`), supporting `modularity`
+  (default) and `CPM` objectives, deterministic multi-start selection, RNG
+  state restoration, and `num_iters`/`n_iterations` aliases without Python or
+  `reticulate`. Explicit sparse zeros are dropped, symmetric weights are
+  preserved once, and directed/asymmetric inputs collapse opposing edges by
+  summing weights (with explicit unit weights when unweighted).
+- Deprecated `clustering_algorithm = 5` (`"Leiden_matrix"`), emitting a single
+  coordinator-level warning per assessment; prefer algorithm `7`
+  (`"Leiden_igraph"`) or `6` (`"Leidenbase"`).
+- Retired `reshape2` completely (replaced all direct `reshape2::melt()` calls
+  with internal helpers `melt_matrix()` and `melt_named_list()`, preserving
+  categorical dimnames where required) and reduced direct package `Imports`
+  from 32 to 16 non-default packages by moving Shiny app, HDF5, enrichment,
+  and Python-Leiden packages to `Suggests` with runtime guards and
+  CRAN/Bioconductor install guidance.
+- Updated `write_shiny_app.Seurat()` for Seurat v5 split-layer assays (joining
+  `^data($|\.)` layers automatically, honoring explicit `metadata`, validating
+  >= 2D finite UMAP coordinates and paired `UMAP_1`/`UMAP_2` columns, and
+  providing actionable normalization errors when no `data` layer exists).
+- Isolated Shiny app session state under
+  `session$rootScope()$userData$clustassess_env` (moving fallback state off
+  `.GlobalEnv`), removed global `ggplot2::theme_set()` side effects, and
+  updated generated `app.R` launchers to initialize each tab module once with
+  upfront optional-dependency validation. Existing apps generated with older
+  ClustAssess versions remain compatible, but regenerating `app.R` is
+  recommended to benefit from the single-initialization tab lifecycle.
 - Added `make_pca_matrix_processing()` for explicit exact PCA and optional
   fixed-seed `irlba`-backed approximate PCA. The factory uses the input's rank
   limits and ambient BLAS settings, whereas the default processor caps components
@@ -175,19 +219,51 @@ robustness" and these implementation effects:
   subsetting and false missing-`k` warnings, and removed global
   `rhdf5::h5closeAll()` from `write_objects()`.
 - Fixed Shiny app bugs across `write_shiny_app()`, `write_objects()`,
-  `add_metadata()`, and UI/server modules: replaced `quit()` with `stop()` and
-  added row-count/cell alignment in `add_metadata()`, safely serialized quoted
-  app titles and guarded optional `styler::style_file()`, defaulted
-  `write_shiny_app.Seurat(assay_name = NULL)`, prevented re-running landing
-  initialization on Home tab revisits, hid Sandbox in light apps, fixed
-  single-step and mixed-step incremental feature stability, fixed `RdYIGn`
-  palette typos and margin-click bounds, fixed `groups_highlight` in
-  `color_plot2()`, fixed Sandbox scrambled ECC UMAP ordering / color lookup /
-  thresholded gene palettes / JSI sources, fixed Comparison overlapping cell
-  annotations, full-marginal Jaccard subsetting, Group 2 marker ordering for
-  enrichment, `ggplot2 >= 4.0` violin quantiles, violin summary-table row
-  indices, gene heatmap zero-variance scaling and filetype downloads, gene
-  fuzzy search JS/observer bugs, and light-mode Comparison initialization.
+  `add_metadata()`, and UI/server modules: enforced canonical cell-ID
+  validation and alignment across `expression_matrix`, `metadata`, and
+  `clustassess_object` (storing verified `cells` in `stability.h5` and
+  validating on read); validated `matrix_processing()` custom embedding cell
+  alignment upstream in feature/automatic stability; fixed
+  `create_monocle_from_clustassess()` to align `metadata_df` before appending
+  positional memberships/ECC; enforced atomic Tab 2 -> Tab 4 -> Tab 5
+  clustering confirmation so Comparison cannot combine a new UMAP with old
+  cluster assignments; made Comparison metadata, masks, plots, markers, and
+  enrichment reactively invalidate on data/group changes (including reloading
+  legacy `used_genes` matrices and fixing legacy mixed-gene heatmap reads);
+  added reactive per-side confirmation and distinct `cluster::`/`meta::` JSI
+  identifiers in Sandbox so same-`k` configuration switches and numeric
+  metadata names behave accurately; fixed missing-label JSI marginals in both
+  Sandbox and Comparison; added on-demand cached discrete palette generation
+  (`get_discrete_colours()`) for 5+ clustering methods, logical metadata
+  palette normalization, `data.frame` geometric-median handling, and
+  `on.exit()` graphics-device cleanup (`with_plot_device()`) across all
+  download and legend handlers; validated `chunk_size`,
+  `gene_variance_threshold`, resolution HDF5 key collisions, bounded
+  `nFeature` scanning for `dgRMatrix`/`DelayedMatrix`, non-interactive EOF
+  handling for `prompt_feature_choice`, and missing-UMAP light-app validation;
+  replaced `quit()` with `stop()` and added row-count/cell alignment in
+  `add_metadata()`; safely serialized quoted app titles and guarded optional
+  `styler::style_file()` and `ComplexHeatmap`; defaulted
+  `write_shiny_app.Seurat(assay_name = NULL)`; prevented re-running landing
+  initialization on Home tab revisits; hid Sandbox in light apps; fixed
+  single-step and mixed-step incremental feature stability, `RdYIGn` palette
+  typos and margin-click bounds, `groups_highlight` in `color_plot2()`,
+  Sandbox scrambled ECC UMAP ordering / color lookup / thresholded gene
+  palettes / JSI sources, Comparison overlapping cell annotations, Group 2
+  marker ordering for enrichment, `ggplot2 >= 4.0` violin quantiles, violin
+  summary-table row indices, gene heatmap zero-variance scaling and filetype
+  downloads, and gene fuzzy search JS/observer bugs.
+- Enforced finite non-negative whole-number replication-count semantics and
+  overflow-checked normalization in `weighted_element_consistency()` (plus
+  `freq` validation before the singleton fast path in `merge_partitions()`),
+  preserved original gene IDs during named `rank_matrix` alignment and
+  non-integer rank normalization in `calculate_markers()`, added full
+  parameter/overflow/pointer-tag/`NA`-cut validation in `consensus_cluster()`
+  and `src/calculate_pac.cpp`, restored empty-resolution handling and strict
+  grid validation in `assess_clustering_stability()`, and switched
+  `automatic_stability_assessment()` `save_temp` checkpoints to atomic
+  writes with explicit partial-checkpoint tagging and pre-save `"ClustAssess"`
+  class assignment.
 - Fixed `parallel_nn2_idx()` when more workers are registered than rows in
   `embedding` by capping parallel chunks to `nrow(embedding)`.
 - Fixed `automatic_stability_assessment()` so `save_temp = FALSE` is respected

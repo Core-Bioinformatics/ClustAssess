@@ -17,7 +17,14 @@ get_dim_reduction_from_clustassess_app <- function(app_folder,
         stop(paste0("The stability.h5 file does not exist in the provided app_folder: ", app_folder))
     }
 
+    require_optional_packages("rhdf5", "get_dim_reduction_from_clustassess_app()")
     cell_names <- as.character(rhdf5::h5read(expr_path, "cells"))
+    if ("cells" %in% rhdf5::h5ls(stab_path)$name) {
+        stab_cells <- as.character(rhdf5::h5read(stab_path, "cells"))
+        if (!identical(stab_cells, cell_names)) {
+            stop("Cell ordering in stability.h5 does not match expression.h5.")
+        }
+    }
 
     available_configs <- rhdf5::h5read(stab_path, "feature_ordering/stable")
     available_ftypes <- names(available_configs)
@@ -56,6 +63,7 @@ get_clusters_from_clustassess_app <- function(app_folder,
         stop(paste0("The stability.h5 file does not exist in the provided app_folder: ", app_folder))
     }
 
+    require_optional_packages("rhdf5", "get_clusters_from_clustassess_app()")
     available_configs <- rhdf5::h5read(stab_path, "feature_ordering/stable")
     available_ftypes <- names(available_configs)
 
@@ -117,6 +125,7 @@ get_expression_matrix_from_clustassess_app <- function(app_folder,
         stop(paste0("The expression.h5 file does not exist in the provided app_folder: ", app_folder))
     }
 
+    require_optional_packages("rhdf5", "get_expression_matrix_from_clustassess_app()")
     available_configs <- rhdf5::h5read(stab_path, "feature_ordering/stable")
     available_ftypes <- names(available_configs)
 
@@ -207,6 +216,8 @@ get_info_from_clustassess_app <- function(app_folder,
     }
 
     metadata_df <- get_metadata_from_clustassess_app(app_folder)
+    expr_cells <- as.character(rhdf5::h5read(file.path(app_folder, "expression.h5"), "cells"))
+    metadata_df <- align_cell_table(metadata_df, expr_cells, "metadata.rds")
 
     if (is.null(stable_n_clusters)) {
         return(cbind(metadata_df, clusters_df))
@@ -507,18 +518,53 @@ create_monocle_from_clustassess <- function(normalized_expression_matrix,
         metadata_values <- colnames(metadata_df)
         metadata_values[which(metadata_values == "sample_name")] <- "sample_names"
         colnames(metadata_df) <- metadata_values
+        metadata_df <- align_cell_table(metadata_df, cell_names, "metadata_df")
+    }
+
+    ca_perm <- seq_along(cell_names)
+    ca_ref_cells <- if (!is.null(rownames(clustassess_object$pca))) {
+        rownames(clustassess_object$pca)
+    } else if (!is.null(rownames(clustassess_object$umap))) {
+        rownames(clustassess_object$umap)
+    } else if (!is.null(rownames(clustassess_object$adj_matrix))) {
+        rownames(clustassess_object$adj_matrix)
+    } else {
+        NULL
+    }
+    if (!is.null(ca_ref_cells)) {
+        validate_cell_ids(ca_ref_cells, "clustassess_object cell names")
+        ca_perm <- match(cell_names, ca_ref_cells)
+        if (anyNA(ca_perm)) {
+            stop("clustassess_object cell names do not match normalized_expression_matrix colnames.")
+        }
+    }
+
+    pca_aligned <- if (!is.null(clustassess_object$pca)) {
+        align_embedding_to_cells(clustassess_object$pca, cell_names, "clustassess_object$pca")
+    } else {
+        NULL
+    }
+    umap_aligned <- if (!is.null(clustassess_object$umap)) {
+        align_embedding_to_cells(clustassess_object$umap, cell_names, "clustassess_object$umap")
+    } else {
+        NULL
     }
 
     for (k in stable_n_clusters) {
-        metadata_df[[paste0("stable_", k, "_clusters")]] <- factor(clustassess_object$clustering_stability$split_by_k[[stable_clustering_method]][[k]]$partitions[[1]]$mb)
-        metadata_df[[paste0("ecc_", k)]] <- clustassess_object$clustering_stability$split_by_k[[stable_clustering_method]][[k]]$ecc
+        mb_vec <- clustassess_object$clustering_stability$split_by_k[[stable_clustering_method]][[k]]$partitions[[1]]$mb
+        ecc_vec <- clustassess_object$clustering_stability$split_by_k[[stable_clustering_method]][[k]]$ecc
+        if (length(mb_vec) != length(cell_names) || length(ecc_vec) != length(cell_names)) {
+            stop("Cluster membership and ECC lengths must match ncol(normalized_expression_matrix).")
+        }
+        metadata_df[[paste0("stable_", k, "_clusters")]] <- factor(mb_vec[ca_perm])
+        metadata_df[[paste0("ecc_", k)]] <- ecc_vec[ca_perm]
     }
 
     return(create_monocle_default(
         normalized_expression_matrix,
         count_matrix,
-        clustassess_object$pca,
-        clustassess_object$umap,
+        pca_aligned,
+        umap_aligned,
         metadata_df
     ))
 }
@@ -560,10 +606,17 @@ create_monocle_from_clustassess_app <- function(app_folder,
         stop(paste0("The provided app_folder: ", app_folder, " does not exist."))
     }
 
+    require_optional_packages("rhdf5", "create_monocle_from_clustassess_app()")
     expr_path <- file.path(app_folder, "expression.h5")
     stab_path <- file.path(app_folder, "stability.h5")
     gene_names <- as.character(rhdf5::h5read(expr_path, "genes"))
     cell_names <- as.character(rhdf5::h5read(expr_path, "cells"))
+    if ("cells" %in% rhdf5::h5ls(stab_path)$name) {
+        stab_cells <- as.character(rhdf5::h5read(stab_path, "cells"))
+        if (!identical(stab_cells, cell_names)) {
+            stop("Cell ordering in stability.h5 does not match expression.h5.")
+        }
+    }
 
     expr_matrix <- read_sparse_matrix_from_app(app_folder, nrows_chunk, refresh_interval)
 
@@ -599,6 +652,7 @@ create_monocle_from_clustassess_app <- function(app_folder,
     cl_mb_prefix <- paste0(prefix, "/clustering_stability/split_by_k/mbs/", stable_clustering_method)
     cl_ecc_prefix <- paste0(prefix, "/clustering_stability/split_by_k/ecc")
     metadata_df <- readRDS(file.path(app_folder, "metadata.rds"))$metadata
+    metadata_df <- align_cell_table(metadata_df, colnames(expr_matrix), "metadata.rds")
 
     tryCatch({
         available_n_clusters <- names(rhdf5::h5read(stab_path, cl_mb_prefix))

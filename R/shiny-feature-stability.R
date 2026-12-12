@@ -255,6 +255,7 @@ ui_dimensionality_choice <- function(id) {
 #'
 #' @export
 ui_dimensionality_reduction <- function(id) {
+    require_optional_packages(c("shiny", "shinyWidgets", "shinyjs"), "ui_dimensionality_reduction()")
     ns <- shiny::NS(id)
 
     shiny::tabPanel(
@@ -291,12 +292,13 @@ server_dimensionality_stability <- function(id) {
     shiny::moduleServer(
         id,
         function(input, output, session) {
+            env <- get_session_env(session)
             # TODO less urgent add option to zoom in on the ecc umap
 
             shiny::updateSelectInput(
                 session = session,
                 inputId = "select_ftype_umap",
-                choices = names(pkg_env$feature_ordering$original)
+                choices = names(env$feature_ordering$original)
             )
 
             shiny::observe({
@@ -304,21 +306,27 @@ server_dimensionality_stability <- function(id) {
                 shiny::updateSelectInput(
                     session = session,
                     inputId = "select_fsize_umap",
-                    choices = pkg_env$feature_ordering$original[[input$select_ftype_umap]]
+                    choices = env$feature_ordering$original[[input$select_ftype_umap]]
                 )
             })
 
             plt_height <- shiny::reactive({
-                shiny::req(pkg_env$dimension())
-                floor(min(pkg_env$height_ratio * pkg_env$dimension()[2], pkg_env$dimension()[1] * (1 - proportion_widths / 100)))
+                shiny::req(env$dimension())
+                floor(min(env$height_ratio * env$dimension()[2], env$dimension()[1] * (1 - proportion_widths / 100)))
             })
 
             legend_height <- shiny::reactive({
-                grDevices::pdf(file = NULL, width = plt_height(), height = plt_height())
-                graphics::par(mai = c(0.1, 0, 0.1, 0))
-                text_height <- graphics::strheight("TE\nXT\n", units = "inches", cex = input$ecc_res_umap_legend_size)
-                grDevices::dev.off()
-                return((0.2 + text_height) * ppi)
+                with_plot_device(
+                    grDevices::pdf,
+                    NULL,
+                    width = plt_height(),
+                    height = plt_height(),
+                    {
+                        graphics::par(mai = c(0.1, 0, 0.1, 0))
+                        text_height <- graphics::strheight("TE\nXT\n", units = "inches", cex = input$ecc_res_umap_legend_size)
+                        (0.2 + text_height) * ppi
+                    }
+                )
             })
 
             ecc_value <- shiny::reactive({
@@ -329,7 +337,7 @@ server_dimensionality_stability <- function(id) {
                     input$by_step_resolution != "0"
                 )
 
-                fsize_index <- which(input$select_fsize_umap == pkg_env$feature_ordering$original[[input$select_ftype_umap]])
+                fsize_index <- which(input$select_fsize_umap == env$feature_ordering$original[[input$select_ftype_umap]])
 
                 (rhdf5::h5read(
                     "stability.h5",
@@ -416,9 +424,9 @@ server_dimensionality_stability <- function(id) {
 
                     shiny_plot_feature_stability_boxplot(
                         resval = input$by_step_resolution,
-                        feature_ordering = pkg_env$feature_ordering,
-                        plt_height = floor(pkg_env$height_ratio * pkg_env$dimension()[2]),
-                        plt_width = pkg_env$dimension()[1] * (proportion_widths - 5) / 100,
+                        feature_ordering = env$feature_ordering,
+                        plt_height = floor(env$height_ratio * env$dimension()[2]),
+                        plt_width = env$dimension()[1] * (proportion_widths - 5) / 100,
                         text_size = input$by_step_res_text_size,
                         width = input$by_step_res_boxplot_width,
                         space_intra_groups = input$by_step_res_intra_distance,
@@ -427,7 +435,7 @@ server_dimensionality_stability <- function(id) {
                     )
                 },
                 height = function() {
-                    floor(pkg_env$height_ratio * pkg_env$dimension()[2])
+                    floor(env$height_ratio * env$dimension()[2])
                 }
             )
 
@@ -436,14 +444,14 @@ server_dimensionality_stability <- function(id) {
                     shiny::req(
                         input$incremental_resolution != "",
                         input$incremental_resolution != "0",
-                        any(lengths(pkg_env$feature_ordering$original_incremental) > 0L)
+                        any(lengths(env$feature_ordering$original_incremental) > 0L)
                     )
 
                     shiny_plot_feature_stability_incremental(
                         resval = input$incremental_resolution,
-                        feature_ordering = pkg_env$feature_ordering,
-                        plt_height = floor(pkg_env$height_ratio * pkg_env$dimension()[2]),
-                        plt_width = pkg_env$dimension()[1] * (proportion_widths - 5) / 100,
+                        feature_ordering = env$feature_ordering,
+                        plt_height = floor(env$height_ratio * env$dimension()[2]),
+                        plt_width = env$dimension()[1] * (proportion_widths - 5) / 100,
                         text_size = input$incremental_res_text_size,
                         plt_title = paste("res", input$incremental_resolution),
                         width = input$incremental_res_boxplot_width,
@@ -452,7 +460,7 @@ server_dimensionality_stability <- function(id) {
                     )
                 },
                 height = function() {
-                    floor(pkg_env$height_ratio * pkg_env$dimension()[2])
+                    floor(env$height_ratio * env$dimension()[2])
                 }
             )
 
@@ -460,9 +468,9 @@ server_dimensionality_stability <- function(id) {
                 {
                     shiny_plot_feature_stability_boxplot(
                         resval = "overall",
-                        plt_height = floor(min(pkg_env$height_ratio * pkg_env$dimension()[2], pkg_env$dimension()[1] / 2)),
-                        plt_width = pkg_env$dimension()[1],
-                        feature_ordering = pkg_env$feature_ordering,
+                        plt_height = floor(min(env$height_ratio * env$dimension()[2], env$dimension()[1] / 2)),
+                        plt_width = env$dimension()[1],
+                        feature_ordering = env$feature_ordering,
                         text_size = input$by_step_text_size,
                         width = input$by_step_boxplot_width,
                         space_intra_groups = input$by_step_intra_distance,
@@ -470,18 +478,18 @@ server_dimensionality_stability <- function(id) {
                     )
                 },
                 height = function() {
-                    floor(pkg_env$height_ratio * pkg_env$dimension()[2])
+                    floor(env$height_ratio * env$dimension()[2])
                 }
             )
 
             output$overall_boxplot_incremental <- shiny::renderPlot(
                 {
-                    shiny::req(any(lengths(pkg_env$feature_ordering$original_incremental) > 0L))
+                    shiny::req(any(lengths(env$feature_ordering$original_incremental) > 0L))
                     shiny_plot_feature_stability_incremental(
                         resval = "overall",
-                        plt_height = floor(min(pkg_env$height_ratio * pkg_env$dimension()[2], pkg_env$dimension()[1] / 2)),
-                        plt_width = pkg_env$dimension()[1],
-                        feature_ordering = pkg_env$feature_ordering,
+                        plt_height = floor(min(env$height_ratio * env$dimension()[2], env$dimension()[1] / 2)),
+                        plt_width = env$dimension()[1],
+                        feature_ordering = env$feature_ordering,
                         text_size = input$incremental_text_size,
                         width = input$incremental_boxplot_width,
                         space_intra_groups = input$incremental_intra_distance,
@@ -489,7 +497,7 @@ server_dimensionality_stability <- function(id) {
                     )
                 },
                 height = function() {
-                    floor(pkg_env$height_ratio * pkg_env$dimension()[2])
+                    floor(env$height_ratio * env$dimension()[2])
                 }
             )
 
@@ -499,20 +507,23 @@ server_dimensionality_stability <- function(id) {
                 },
                 content = function(file) {
                     shiny::req(input$by_step_resolution != "", input$by_step_resolution != "0")
-                    filetypes[[input$filetype_by_step_res]](file, width = input$width_by_step_res, height = input$height_by_step_res)
-
-                    shiny_plot_feature_stability_boxplot(
-                        resval = input$by_step_resolution,
-                        feature_ordering = pkg_env$feature_ordering,
-                        plt_height = input$height_by_step_res * ppi,
-                        plt_width = input$width_by_step_res * ppi,
-                        text_size = input$by_step_res_text_size,
-                        width = input$by_step_res_boxplot_width,
-                        space_intra_groups = input$by_step_res_intra_distance,
-                        plt_title = paste("res", input$by_step_resolution),
-                        space_inter_groups = input$by_step_res_inter_distance
+                    with_plot_device(
+                        filetypes[[input$filetype_by_step_res]],
+                        file,
+                        width = input$width_by_step_res,
+                        height = input$height_by_step_res,
+                        shiny_plot_feature_stability_boxplot(
+                            resval = input$by_step_resolution,
+                            feature_ordering = env$feature_ordering,
+                            plt_height = input$height_by_step_res * ppi,
+                            plt_width = input$width_by_step_res * ppi,
+                            text_size = input$by_step_res_text_size,
+                            width = input$by_step_res_boxplot_width,
+                            space_intra_groups = input$by_step_res_intra_distance,
+                            plt_title = paste("res", input$by_step_resolution),
+                            space_inter_groups = input$by_step_res_inter_distance
+                        )
                     )
-                    grDevices::dev.off()
                 }
             )
 
@@ -524,22 +535,25 @@ server_dimensionality_stability <- function(id) {
                     shiny::req(
                         input$incremental_resolution != "",
                         input$incremental_resolution != "0",
-                        any(lengths(pkg_env$feature_ordering$original_incremental) > 0L)
+                        any(lengths(env$feature_ordering$original_incremental) > 0L)
                     )
-                    filetypes[[input$filetype_incremental_resolution]](file, width = input$width_incremental_resolution, height = input$height_incremental_resolution)
-
-                    shiny_plot_feature_stability_incremental(
-                        resval = input$incremental_resolution,
-                        feature_ordering = pkg_env$feature_ordering,
-                        plt_height = input$height_incremental_resolution * ppi,
-                        plt_width = input$width_incremental_resolution * ppi,
-                        text_size = input$incremental_res_text_size,
-                        plt_title = paste("res", input$incremental_resolution),
-                        width = input$incremental_res_boxplot_width,
-                        space_intra_groups = input$incremental_res_intra_distance,
-                        space_inter_groups = input$incremental_res_inter_distance
+                    with_plot_device(
+                        filetypes[[input$filetype_incremental_resolution]],
+                        file,
+                        width = input$width_incremental_resolution,
+                        height = input$height_incremental_resolution,
+                        shiny_plot_feature_stability_incremental(
+                            resval = input$incremental_resolution,
+                            feature_ordering = env$feature_ordering,
+                            plt_height = input$height_incremental_resolution * ppi,
+                            plt_width = input$width_incremental_resolution * ppi,
+                            text_size = input$incremental_res_text_size,
+                            plt_title = paste("res", input$incremental_resolution),
+                            width = input$incremental_res_boxplot_width,
+                            space_intra_groups = input$incremental_res_intra_distance,
+                            space_inter_groups = input$incremental_res_inter_distance
+                        )
                     )
-                    grDevices::dev.off()
                 }
             )
 
@@ -548,19 +562,22 @@ server_dimensionality_stability <- function(id) {
                     paste0(input$filename_by_step, ".", tolower(input$filetype_by_step))
                 },
                 content = function(file) {
-                    filetypes[[input$filetype_by_step]](file, width = input$width_by_step, height = input$height_by_step)
-
-                    shiny_plot_feature_stability_boxplot(
-                        resval = "overall",
-                        feature_ordering = pkg_env$feature_ordering,
-                        plt_height = input$height_by_step * ppi,
-                        plt_width = input$width_by_step * ppi,
-                        text_size = input$by_step_text_size,
-                        width = input$by_step_boxplot_width,
-                        space_intra_groups = input$by_step_intra_distance,
-                        space_inter_groups = input$by_step_inter_distance
+                    with_plot_device(
+                        filetypes[[input$filetype_by_step]],
+                        file,
+                        width = input$width_by_step,
+                        height = input$height_by_step,
+                        shiny_plot_feature_stability_boxplot(
+                            resval = "overall",
+                            feature_ordering = env$feature_ordering,
+                            plt_height = input$height_by_step * ppi,
+                            plt_width = input$width_by_step * ppi,
+                            text_size = input$by_step_text_size,
+                            width = input$by_step_boxplot_width,
+                            space_intra_groups = input$by_step_intra_distance,
+                            space_inter_groups = input$by_step_inter_distance
+                        )
                     )
-                    grDevices::dev.off()
                 }
             )
 
@@ -569,19 +586,22 @@ server_dimensionality_stability <- function(id) {
                     paste0(input$filename_incremental, ".", tolower(input$filetype_incremental))
                 },
                 content = function(file) {
-                    filetypes[[input$filetype_incremental]](file, width = input$width_incremental, height = input$height_incremental)
-
-                    shiny_plot_feature_stability_incremental(
-                        resval = "overall",
-                        feature_ordering = pkg_env$feature_ordering,
-                        plt_height = input$height_incremental * ppi,
-                        plt_width = input$width_incremental * ppi,
-                        text_size = input$incremental_text_size,
-                        width = input$incremental_boxplot_width,
-                        space_intra_groups = input$incremental_intra_distance,
-                        space_inter_groups = input$incremental_inter_distance
+                    with_plot_device(
+                        filetypes[[input$filetype_incremental]],
+                        file,
+                        width = input$width_incremental,
+                        height = input$height_incremental,
+                        shiny_plot_feature_stability_incremental(
+                            resval = "overall",
+                            feature_ordering = env$feature_ordering,
+                            plt_height = input$height_incremental * ppi,
+                            plt_width = input$width_incremental * ppi,
+                            text_size = input$incremental_text_size,
+                            width = input$incremental_boxplot_width,
+                            space_intra_groups = input$incremental_intra_distance,
+                            space_inter_groups = input$incremental_inter_distance
+                        )
                     )
-                    grDevices::dev.off()
                 }
             )
 
@@ -597,6 +617,7 @@ server_dimensionality_distribution <- function(id) {
     shiny::moduleServer(
         id,
         function(input, output, session) {
+            env <- get_session_env(session)
             changed_metadata <- shiny::reactiveVal(FALSE)
             metadata_legend_height <- shiny::reactiveVal(0)
             gene_legend_height <- shiny::reactiveVal(0)
@@ -604,24 +625,24 @@ server_dimensionality_distribution <- function(id) {
             shiny::observeEvent(input$feature_type, {
                 shiny::updateSelectizeInput(session,
                     inputId = "feature_steps",
-                    choices = pkg_env$feature_ordering$stable[[input$feature_type]],
+                    choices = env$feature_ordering$stable[[input$feature_type]],
                     server = FALSE
                 )
             })
 
             expr_matrix <- shiny::reactive({
-                if ("genes" %in% names(pkg_env)) {
-                    index_gene <- pkg_env$genes[input$gene_expr]
+                if ("genes" %in% names(env)) {
+                    index_gene <- env$genes[input$gene_expr]
                     index_gene <- index_gene[!is.na(index_gene)] # not necesarry most probably
 
                     return(rhdf5::h5read("expression.h5", "expression_matrix", index = list(index_gene, NULL)))
                 }
 
                 # for backward-compatibility purposes
-                index_interest <- pkg_env$genes_of_interest[input$gene_expr]
+                index_interest <- env$genes_of_interest[input$gene_expr]
                 index_interest <- index_interest[!is.na(index_interest)]
 
-                index_others <- pkg_env$genes_others[input$gene_expr]
+                index_others <- env$genes_others[input$gene_expr]
                 index_others <- index_others[!is.na(index_others)]
 
                 rbind(
@@ -654,7 +675,7 @@ server_dimensionality_distribution <- function(id) {
 
 
             shiny::observe({
-                mtd_names <- pkg_env$metadata_unique[[input$metadata]]
+                mtd_names <- env$metadata_unique[[input$metadata]]
                 if (is.null(mtd_names)) {
                     shinyjs::hide(id = "select_groups")
                     shiny::updateSelectizeInput(
@@ -677,7 +698,7 @@ server_dimensionality_distribution <- function(id) {
             }) %>% shiny::bindEvent(input$metadata)
 
             plt_height <- shiny::reactive(
-                floor(min(pkg_env$height_ratio * pkg_env$dimension()[2], pkg_env$dimension()[1] * 0.43))
+                floor(min(env$height_ratio * env$dimension()[2], env$dimension()[1] * 0.43))
             )
 
             output$umap_gene <- shiny::renderPlot(
@@ -777,20 +798,20 @@ server_dimensionality_distribution <- function(id) {
 
                     shiny::isolate({
                         shiny::req(input$feature_steps, current_metadata, cancelOutput = TRUE)
-                        if (changed_metadata() && !is.null(pkg_env$metadata_unique[[current_metadata]])) {
-                            matched_elems <- match(groups, pkg_env$metadata_unique[[current_metadata]])
+                        if (changed_metadata() && !is.null(env$metadata_unique[[current_metadata]])) {
+                            matched_elems <- match(groups, env$metadata_unique[[current_metadata]])
                             matched_elems <- matched_elems[!is.na(matched_elems)]
-                            shiny::req(length(matched_elems) == length(pkg_env$metadata_unique[[current_metadata]]), cancelOutput = TRUE)
+                            shiny::req(length(matched_elems) == length(env$metadata_unique[[current_metadata]]), cancelOutput = TRUE)
                             changed_metadata(FALSE)
                         }
 
-                        if (is.null(pkg_env$metadata_unique[[current_metadata]])) {
+                        if (is.null(env$metadata_unique[[current_metadata]])) {
                             old_par <- graphics::par(mai = c(0.1, 0, 0.1, 0))
                             text_height <- graphics::strheight("TE\nXT\n", units = "inches", cex = input$metadata_legend_size)
                             groups <- NULL
                         } else {
                             old_par <- graphics::par(mar = c(0, 0, 0, 0))
-                            predicted_width <- graphics::strwidth(c(" ", pkg_env$metadata_unique[[current_metadata]]), units = "inches", cex = input$metadata_legend_size) * ppi
+                            predicted_width <- graphics::strwidth(c(" ", env$metadata_unique[[current_metadata]]), units = "inches", cex = input$metadata_legend_size) * ppi
                             space_width <- predicted_width[1]
                             predicted_width <- predicted_width[2:length(predicted_width)]
 
@@ -799,9 +820,9 @@ server_dimensionality_distribution <- function(id) {
                                     plt_height() %/% (6 * space_width + max(predicted_width)),
                                     1
                                 ),
-                                length(pkg_env$metadata_unique[[current_metadata]])
+                                length(env$metadata_unique[[current_metadata]])
                             )
-                            number_rows <- ceiling(length(pkg_env$metadata_unique[[current_metadata]]) / number_columns)
+                            number_rows <- ceiling(length(env$metadata_unique[[current_metadata]]) / number_columns)
 
                             text_height <- graphics::strheight(
                                 paste(
@@ -856,20 +877,20 @@ server_dimensionality_distribution <- function(id) {
                         nvalues_cont <- max(2, as.integer(input$metadata_nvalues_cont))
 
                         shiny::isolate({
-                            if (!is.null(pkg_env$metadata_unique[[current_metadata]])) {
-                                matched_elems <- match(input$select_groups, pkg_env$metadata_unique[[current_metadata]])
+                            if (!is.null(env$metadata_unique[[current_metadata]])) {
+                                matched_elems <- match(input$select_groups, env$metadata_unique[[current_metadata]])
                                 matched_elems <- matched_elems[!is.na(matched_elems)]
                                 if (changed_metadata()) {
                                     shiny::req(
-                                        length(matched_elems) == length(pkg_env$metadata_unique[[current_metadata]]),
+                                        length(matched_elems) == length(env$metadata_unique[[current_metadata]]),
                                         length(matched_elems) == length(input$select_groups),
                                         cancelOutput = TRUE
                                     )
                                 }
 
-                                unique_values <- pkg_env$metadata_unique[[current_metadata]][matched_elems]
-                                color_values <- pkg_env$discrete_colors[[as.character(length(pkg_env$metadata_unique[[current_metadata]]))]]
-                                names(color_values) <- pkg_env$metadata_unique[[current_metadata]]
+                                unique_values <- env$metadata_unique[[current_metadata]][matched_elems]
+                                color_values <- get_discrete_colours(length(env$metadata_unique[[current_metadata]]), env)
+                                names(color_values) <- env$metadata_unique[[current_metadata]]
                                 color_values <- color_values[unique_values]
                             } else {
                                 color_values <- NULL
@@ -880,7 +901,7 @@ server_dimensionality_distribution <- function(id) {
                             only_legend_plot(
                                 unique_values = unique_values,
                                 color_values = color_values,
-                                color_info = pkg_env$metadata[[current_metadata]],
+                                color_info = env$metadata[[current_metadata]],
                                 plt_width = plt_height(),
                                 text_size = input$metadata_legend_size,
                                 n_values_cont = nvalues_cont
@@ -954,13 +975,14 @@ server_dimensionality_choice <- function(id, parent_session) {
     shiny::moduleServer(
         id,
         function(input, output, session) {
+            env <- get_session_env(session)
             output$radio_ft <- shiny::renderUI({
                 ns <- session$ns
                 shiny::radioButtons(
                     ns("radio_feature_type"),
                     label = "Choose the feature type for the downstream analysis:",
-                    choices = names(pkg_env$feature_ordering$original),
-                    selected = names(pkg_env$feature_ordering$original)[1],
+                    choices = names(env$feature_ordering$original),
+                    selected = names(env$feature_ordering$original)[1],
                     width = "100%",
                 )
             })
@@ -970,8 +992,8 @@ server_dimensionality_choice <- function(id, parent_session) {
                 shiny::radioButtons(
                     ns("radio_feature_size"),
                     label = "Choose the feature type for the downstream analysis:",
-                    choices = pkg_env$feature_ordering$stable[[1]],
-                    selected = pkg_env$feature_ordering$stable[[1]][1],
+                    choices = env$feature_ordering$stable[[1]],
+                    selected = env$feature_ordering$stable[[1]][1],
                     width = "100%",
                 )
             })
@@ -980,10 +1002,10 @@ server_dimensionality_choice <- function(id, parent_session) {
                 ftype <- input$radio_feature_type
                 shiny::updateRadioButtons(
                     session,
-                    label = glue::glue("Choose the size of the feature set {ftype} for the downstream analysis: (We recommend {pkg_env$feature_ordering$stable[[ftype]][1]})"),
+                    label = glue::glue("Choose the size of the feature set {ftype} for the downstream analysis: (We recommend {env$feature_ordering$stable[[ftype]][1]})"),
                     inputId = "radio_feature_size",
-                    choices = pkg_env$feature_ordering$stable[[ftype]],
-                    selected = pkg_env$feature_ordering$stable[[ftype]][1]
+                    choices = env$feature_ordering$stable[[ftype]],
+                    selected = env$feature_ordering$stable[[ftype]][1]
                 )
             })
 
@@ -997,13 +1019,19 @@ server_dimensionality_choice <- function(id, parent_session) {
             shiny::observe({
                 current_user_choice <- user_choice()
                 shiny::req(current_user_choice, length(current_user_choice) == 2)
-                add_env_variable("feature_type", current_user_choice[[1]])
-                add_env_variable("feature_size", current_user_choice[[2]])
+                add_env_variable("feature_type", current_user_choice[[1]], session)
+                add_env_variable("feature_size", current_user_choice[[2]], session)
             })
 
             shiny::observe({
-                shiny::showTab("tabset_id", "Graph Construction", select = FALSE, session = parent_session)
-                shiny::showTab("tabset_id", "Graph Clustering", select = TRUE, session = parent_session)
+                if (is.function(env$confirmed_clustering_rv)) {
+                    env$confirmed_clustering_rv(list(pending = TRUE))
+                }
+                if (!is.null(parent_session)) {
+                    shiny::hideTab("tabset_id", "Comparison", session = parent_session)
+                    shiny::showTab("tabset_id", "Graph Construction", select = FALSE, session = parent_session)
+                    shiny::showTab("tabset_id", "Graph Clustering", select = TRUE, session = parent_session)
+                }
             }) %>% shiny::bindEvent(input$fix_feature_button, ignoreInit = TRUE)
 
             return(user_choice)
@@ -1025,6 +1053,7 @@ server_dimensionality_choice <- function(id, parent_session) {
 #'
 #' @export
 server_dimensionality_reduction <- function(id, parent_session) {
+    require_optional_packages(c("shiny", "shinyWidgets", "shinyjs", "rhdf5"), "server_dimensionality_reduction()")
     shiny::moduleServer(
         id,
         function(input, output, session) {
@@ -1046,33 +1075,34 @@ server_dimensionality_reduction <- function(id, parent_session) {
 }
 
 update_sliders <- function(session) {
+    env <- get_session_env(session)
     shinyWidgets::updateSliderTextInput(
         session,
         "stability-by_step_resolution",
-        choices = pkg_env$feature_ordering$resolution,
-        selected = pkg_env$feature_ordering$resolution[1]
+        choices = env$feature_ordering$resolution,
+        selected = env$feature_ordering$resolution[1]
     )
 
     shinyWidgets::updateSliderTextInput(
         session,
         "stability-incremental_resolution",
-        choices = pkg_env$feature_ordering$resolution,
-        selected = pkg_env$feature_ordering$resolution[1]
+        choices = env$feature_ordering$resolution,
+        selected = env$feature_ordering$resolution[1]
     )
 
     for (panels in c("left", "right")) {
         shiny::updateSelectizeInput(
             session,
             inputId = glue::glue("distribution_{panels}-feature_type"),
-            choices = names(pkg_env$feature_ordering$stable),
-            selected = names(pkg_env$feature_ordering$stable)[1],
+            choices = names(env$feature_ordering$stable),
+            selected = names(env$feature_ordering$stable)[1],
             server = FALSE
         )
 
-        if ("genes" %in% names(pkg_env)) {
-            gene_choices <- names(pkg_env$genes)
+        if ("genes" %in% names(env)) {
+            gene_choices <- names(env$genes)
         } else { # for backward-compatibility purposes
-            gene_choices <- c(names(pkg_env$genes_of_interest), names(pkg_env$genes_others))
+            gene_choices <- c(names(env$genes_of_interest), names(env$genes_others))
         }
 
         shiny::updateSelectizeInput(
@@ -1090,8 +1120,8 @@ update_sliders <- function(session) {
             session,
             inputId = glue::glue("distribution_{panels}-metadata"),
             server = FALSE,
-            choices = colnames(pkg_env$metadata),
-            selected = colnames(pkg_env$metadata)[1]
+            choices = colnames(env$metadata),
+            selected = colnames(env$metadata)[1]
         )
     }
 }
@@ -1142,8 +1172,9 @@ shiny_plot_feature_stability_boxplot <- function(resval,
     }
     graphics::par(mai = current_margins)
 
+    env <- get_session_env()
     n_groups <- length(fgroups)
-    col <- pkg_env$discrete_colors[[as.character(n_groups)]]
+    col <- get_discrete_colours(n_groups, env)
     n_fsizes <- max(sapply(feature_ordering$original, function(x) {
         length(x)
     }))
@@ -1290,10 +1321,11 @@ shiny_plot_feature_stability_incremental <- function(resval,
     }
     graphics::par(mai = current_margins)
 
+    env <- get_session_env()
     n_groups <- length(fgroups)
-    col <- pkg_env$discrete_colors[[as.character(length(all_fgroups))]][has_transitions]
+    col <- get_discrete_colours(length(all_fgroups), env)[has_transitions]
     if (is.null(col) || anyNA(col)) {
-        col <- pkg_env$discrete_colors[[as.character(n_groups)]]
+        col <- get_discrete_colours(n_groups, env)
     }
     n_fsizes <- max(lengths(orig_incr))
 

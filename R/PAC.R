@@ -71,38 +71,66 @@ consensus_cluster <- function(x, k_min = 3, k_max = 100, n_reps = 100, p_sample 
                               dist_method = "euclidean", linkage = "complete",
                               lower_lim = 0.1, upper_lim = 0.9,
                               verbose = TRUE) {
-    if (!is.numeric(n_reps) || length(n_reps) != 1L || is.na(n_reps) || n_reps < 1) {
-        stop("n_reps must be a positive integer.")
+    if (!is.numeric(n_reps) || length(n_reps) != 1L || !is.finite(n_reps) ||
+        n_reps < 1 || n_reps != floor(n_reps) || n_reps > .Machine$integer.max) {
+        stop("n_reps must be a single positive 32-bit integer.")
     }
     n_reps <- as.integer(n_reps)
-    if (any(!is.finite(as.matrix(x)))) {
+    if (!is.numeric(k_min) || length(k_min) != 1L || !is.finite(k_min) ||
+        k_min < 1 || k_min != floor(k_min) || k_min > .Machine$integer.max) {
+        stop("k_min must be a single positive 32-bit integer.")
+    }
+    if (!is.numeric(k_max) || length(k_max) != 1L || !is.finite(k_max) ||
+        k_max < 1 || k_max != floor(k_max) || k_max > .Machine$integer.max) {
+        stop("k_max must be a single positive 32-bit integer.")
+    }
+    if (!is.numeric(p_sample) || length(p_sample) != 1L || !is.finite(p_sample) ||
+        p_sample <= 0 || p_sample > 1) {
+        stop("p_sample must be a finite numeric value in (0, 1].")
+    }
+    if (!is.numeric(p_feature) || length(p_feature) != 1L || !is.finite(p_feature) ||
+        p_feature <= 0 || p_feature > 1) {
+        stop("p_feature must be a finite numeric value in (0, 1].")
+    }
+    if (!is.numeric(lower_lim) || length(lower_lim) != 1L || !is.finite(lower_lim) ||
+        !is.numeric(upper_lim) || length(upper_lim) != 1L || !is.finite(upper_lim) ||
+        lower_lim < 0 || upper_lim > 1 || lower_lim >= upper_lim) {
+        stop("lower_lim and upper_lim must be finite values with 0 <= lower_lim < upper_lim <= 1.")
+    }
+    has_non_finite <- if (inherits(x, "sparseMatrix")) {
+        if ("x" %in% methods::slotNames(x)) any(!is.finite(x@x)) else FALSE
+    } else if (is.data.frame(x)) {
+        any(vapply(x, function(col) any(!is.finite(as.numeric(col))), logical(1)))
+    } else {
+        any(!is.finite(x))
+    }
+    if (has_non_finite) {
         stop("x must contain only finite values.")
     }
-    n.samples <- floor(p_sample * nrow(x))
-    n.features <- floor(p_feature * ncol(x))
+    n.samples <- as.integer(floor(p_sample * nrow(x)))
+    n.features <- as.integer(floor(p_feature * ncol(x)))
     if (n.samples < 2L) {
         stop("p_sample * nrow(x) must select at least 2 samples.")
     }
     if (n.features < 1L) {
         stop("p_feature * ncol(x) must select at least 1 feature.")
     }
-    # threshold for k_max so we don't accidentally look for too many clusters
-    if (k_max > n.samples) {
-        k_max <- n.samples
-    }
-    if (k_min < 1L || k_min > k_max) {
+    k_min <- as.integer(k_min)
+    k_max <- as.integer(min(k_max, n.samples))
+    if (k_min > k_max) {
         stop("k_min must be at least 1 and no greater than the effective k_max.")
     }
 
-    indicator <- matrix(0L, nrow = nrow(x), ncol = nrow(x))
+    k_seq <- seq.int(k_min, k_max)
+    n_k <- length(k_seq)
+    pac_state <- consensus_pac_init_cpp(
+        n_total = as.integer(nrow(x)),
+        n_k = as.integer(n_k),
+        lower_lim = as.numeric(lower_lim),
+        upper_lim = as.numeric(upper_lim)
+    )
 
-    # initialize connectivity matrices
-    connectivity <- list()
-    for (i in k_min:k_max) {
-        connectivity[[i]] <- matrix(0, nrow = nrow(x), ncol = nrow(x))
-    }
-
-    pac.matrix <- matrix(0, nrow = (k_max - k_min + 1), ncol = n_reps)
+    pac.matrix <- matrix(0, nrow = n_k, ncol = n_reps)
 
     if (verbose) {
         message("Calculating consensus clustering")
@@ -122,44 +150,31 @@ consensus_cluster <- function(x, k_min = 3, k_max = 100, n_reps = 100, p_sample 
         }
 
         sample.indices <- sample(x = nrow(x), size = n.samples, replace = FALSE)
-        indicator[sample.indices, sample.indices] <-
-            indicator[sample.indices, sample.indices] + 1L
-
         feature.indices <- sample(x = ncol(x), size = n.features, replace = FALSE)
         d <- calculate_dist(
             x[sample.indices, feature.indices, drop = FALSE], dist_method,
             p_minkowski
         )
         tree <- fastcluster::hclust(d, method = linkage)
-        k_seq <- k_min:k_max
         cuts <- stats::cutree(tree, k = k_seq)
+        cuts_mat <- if (is.matrix(cuts)) cuts else matrix(cuts, ncol = 1L)
+        storage.mode(cuts_mat) <- "integer"
 
-        for (k_idx in seq_along(k_seq)) {
-            k <- k_seq[k_idx]
-            res <- if (is.matrix(cuts)) cuts[, k_idx] else cuts
-
-            connectivity[[k]] <- update_connectivity_cpp(
-                connectivity[[k]],
-                sample.indices,
-                res
-            )
-
-            pac.value <- calculate_pac_cpp(
-                indicator, connectivity[[k]], lower_lim,
-                upper_lim
-            )
-            pac.matrix[k_idx, i] <- pac.value
-        }
+        pac.matrix[, i] <- consensus_pac_step_cpp(
+            pac_state,
+            as.integer(sample.indices),
+            cuts_mat
+        )
     }
 
     convergence <- data.frame(
         dist_method = dist_method,
         linkage = linkage,
-        iteration = rep(1:n_reps, each = (k_max - k_min + 1)),
+        iteration = rep(seq_len(n_reps), each = n_k),
         pac = as.vector(pac.matrix),
         lower_lim = lower_lim,
         upper_lim = upper_lim,
-        n.clusters = rep(k_min:k_max, times = n_reps),
+        n.clusters = rep(k_seq, times = n_reps),
         p_sample = p_sample,
         p_feature = p_feature
     )

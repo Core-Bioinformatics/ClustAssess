@@ -39,40 +39,128 @@ process_umap_arguments <- function(umap_arguments, ncells) {
     return(umap_arguments)
 }
 
+preflight_clustering_algorithms <- function(clustering_algorithm) {
+    if (any(clustering_algorithm %in% 4:5)) {
+        require_optional_packages(
+            "leiden",
+            "Leiden clustering via the Python 'leiden' package (clustering_algorithm = 4 or 5)"
+        )
+    }
+    if (any(clustering_algorithm == 5)) {
+        warning(
+            "clustering_algorithm = 5 ('Leiden_matrix') densifies the full adjacency matrix and is deprecated; prefer clustering_algorithm = 7 ('Leiden_igraph') or 6 ('Leidenbase').",
+            call. = FALSE
+        )
+    }
+    if (any(clustering_algorithm == 6)) {
+        require_optional_packages(
+            "leidenbase",
+            "Leiden clustering via 'leidenbase' (clustering_algorithm = 6)"
+        )
+    }
+    invisible(TRUE)
+}
+
 process_clustering_arguments <- function(clustering_arguments, clustering_method) {
-    num_starts <- 1
-    num_iters <- 10
-    if ("n.start" %in% names(clustering_arguments)) {
-        num_starts <- clustering_arguments$n.start
-        clustering_arguments$n.start <- NULL
+    if (is.null(clustering_arguments)) {
+        clustering_arguments <- list()
+    }
+    if (!is.list(clustering_arguments)) {
+        stop("clustering_arguments must be a list.", call. = FALSE)
     }
 
-    if ("num_starts" %in% names(clustering_arguments)) {
-        num_starts <- clustering_arguments$num_starts
-        clustering_arguments$num_starts <- NULL
+    start_aliases <- intersect(c("n.start", "num_starts"), names(clustering_arguments))
+    if (length(start_aliases) > 0L) {
+        start_vals <- lapply(start_aliases, function(a) clustering_arguments[[a]])
+        if (length(start_vals) > 1L && any(vapply(start_vals[-1], function(v) !identical(as.numeric(v), as.numeric(start_vals[[1]])), logical(1)))) {
+            stop(
+                sprintf("Conflicting start-count aliases supplied in clustering_arguments: %s.", paste(start_aliases, collapse = ", ")),
+                call. = FALSE
+            )
+        }
+        num_starts <- start_vals[[1]]
+        for (a in start_aliases) clustering_arguments[[a]] <- NULL
+    } else {
+        num_starts <- 1
     }
 
-    if ("n.iter" %in% names(clustering_arguments)) {
-        num_iters <- clustering_arguments$n.iter
-        clustering_arguments$n.iter <- NULL
+    iter_aliases <- intersect(c("n.iter", "num_iter", "num_iters", "n_iterations"), names(clustering_arguments))
+    if (length(iter_aliases) > 0L) {
+        iter_vals <- lapply(iter_aliases, function(a) clustering_arguments[[a]])
+        if (length(iter_vals) > 1L && any(vapply(iter_vals[-1], function(v) !identical(as.numeric(v), as.numeric(iter_vals[[1]])), logical(1)))) {
+            stop(
+                sprintf("Conflicting iteration-count aliases supplied in clustering_arguments: %s.", paste(iter_aliases, collapse = ", ")),
+                call. = FALSE
+            )
+        }
+        num_iters <- iter_vals[[1]]
+        for (a in iter_aliases) clustering_arguments[[a]] <- NULL
+    } else {
+        num_iters <- 10
     }
 
-    if ("num_iter" %in% names(clustering_arguments)) {
-        num_iters <- clustering_arguments$num_iter
-        clustering_arguments$num_iter <- NULL
+    if (!is.numeric(num_starts) || length(num_starts) != 1L || !is.finite(num_starts) ||
+        num_starts < 1 || num_starts != floor(num_starts) || num_starts > .Machine$integer.max) {
+        stop("num_starts (or n.start) must be a single positive 32-bit integer.", call. = FALSE)
+    }
+    if (!is.numeric(num_iters) || length(num_iters) != 1L || !is.finite(num_iters) ||
+        num_iters < 1 || num_iters != floor(num_iters) || num_iters > .Machine$integer.max) {
+        stop("num_iters (or n.iter/num_iter/n_iterations) must be a single positive 32-bit integer.", call. = FALSE)
     }
 
-    if ("num_iters" %in% names(clustering_arguments)) {
-        num_iters <- clustering_arguments$num_iters
-        clustering_arguments$num_iters <- NULL
+    known_args <- c(
+        "verbose", "algorithm", "num_starts", "num_iters",
+        "modularity.fxn", "group.singletons", "temp.file.location", "edge.file.name",
+        "method", "leiden_method", "partition_type", "initial_membership",
+        "node_sizes", "edge_weights", "weights", "vertex_weights",
+        "objective_function", "beta", "resolution", "resolution_parameter", "random_seed"
+    )
+    arg_names <- names(clustering_arguments)
+    if (length(arg_names) > 0L) {
+        if (any(!nzchar(arg_names))) {
+            stop("All elements of clustering_arguments must be named.", call. = FALSE)
+        }
+        unknown_args <- setdiff(arg_names, known_args)
+        if (length(unknown_args) > 0L) {
+            stop(
+                sprintf("Unknown clustering_arguments entry: %s.", paste(unknown_args, collapse = ", ")),
+                call. = FALSE
+            )
+        }
     }
 
-    if (!("verbose" %in% names(clustering_arguments)) && !(clustering_method %in% 4:5)) {
+    if (clustering_method == 6) {
+        if ("objective_function" %in% names(clustering_arguments)) {
+            stop(
+                "clustering_arguments$objective_function is specific to clustering_algorithm = 7 ('Leiden_igraph'); for clustering_algorithm = 6 ('Leidenbase'), set 'partition_type' explicitly or run the backends separately.",
+                call. = FALSE
+            )
+        }
+        if ("weights" %in% names(clustering_arguments)) {
+            stop(
+                "clustering_arguments$weights is not supported by clustering_algorithm = 6 ('Leidenbase'); encode weights on the input graph or run clustering_algorithm = 7 ('Leiden_igraph') separately.",
+                call. = FALSE
+            )
+        }
+    }
+
+    if (clustering_method == 7 && "partition_type" %in% names(clustering_arguments)) {
+        pt <- as.character(clustering_arguments$partition_type)
+        if (length(pt) == 1L && grepl("CPM", pt, ignore.case = TRUE) &&
+            !identical(clustering_arguments$objective_function, "CPM")) {
+            stop(
+                "partition_type specifies a CPM partition, which conflicts with clustering_algorithm = 7 default modularity objective. Set objective_function = 'CPM' or run backends separately.",
+                call. = FALSE
+            )
+        }
+    }
+
+    if (!("verbose" %in% names(clustering_arguments)) && !(clustering_method %in% c(4, 5, 7))) {
         clustering_arguments$verbose <- FALSE
     }
 
-    clustering_arguments$num_starts <- num_starts
-    clustering_arguments$num_iters <- num_iters
+    clustering_arguments$num_starts <- as.integer(num_starts)
+    clustering_arguments$num_iters <- as.integer(num_iters)
 
     clustering_arguments$algorithm <- clustering_method
 
@@ -220,6 +308,27 @@ worker_packages_if_installed <- function(package_name) {
     }
 
     character(0)
+}
+
+workers_have_native_clustassess <- function() {
+    n_workers <- foreach::getDoParWorkers()
+    if (is.na(n_workers) || n_workers <= 1L) {
+        return(TRUE)
+    }
+    if (length(worker_packages_if_installed("ClustAssess")) > 0L) {
+        return(TRUE)
+    }
+    ok <- tryCatch(
+        all(vapply(
+            foreach::foreach(i = seq_len(n_workers)) %dopar% {
+                is.loaded("_ClustAssess_getNNmatrix", PACKAGE = "ClustAssess")
+            },
+            isTRUE,
+            logical(1)
+        )),
+        error = function(e) FALSE
+    )
+    isTRUE(ok)
 }
 
 #' @title Get the vector of colours from a palette
@@ -432,4 +541,326 @@ run_optional_gc <- function() {
     } else {
         invisible(NULL)
     }
+}
+
+.umap_conn_comps_cache <- new.env(parent = emptyenv())
+.umap_conn_comps_cache$active <- FALSE
+.umap_conn_comps_cache$last <- NULL
+
+with_umap_conn_comps_capture <- function(expr) {
+    old_active <- isTRUE(.umap_conn_comps_cache$active)
+    old_last <- .umap_conn_comps_cache$last
+    .umap_conn_comps_cache$active <- TRUE
+    .umap_conn_comps_cache$last <- NULL
+    on.exit({
+        .umap_conn_comps_cache$active <- old_active
+        .umap_conn_comps_cache$last <- old_last
+    }, add = TRUE)
+    force(expr)
+}
+
+require_optional_packages <- function(pkgs, feature = "This feature") {
+    missing_pkgs <- pkgs[!vapply(pkgs, requireNamespace, logical(1), quietly = TRUE)]
+    if (length(missing_pkgs) > 0L) {
+        bioc_pkgs <- c("rhdf5", "ComplexHeatmap", "DelayedMatrixStats", "DelayedArray", "monocle3", "SingleCellExperiment", "SummarizedExperiment")
+        missing_bioc <- intersect(missing_pkgs, bioc_pkgs)
+        missing_cran <- setdiff(missing_pkgs, bioc_pkgs)
+        hints <- character()
+        if (length(missing_cran) > 0L) {
+            hints <- c(hints, sprintf("install.packages(c(%s))", paste(sprintf('"%s"', missing_cran), collapse = ", ")))
+        }
+        if (length(missing_bioc) > 0L) {
+            hints <- c(hints, sprintf("BiocManager::install(c(%s))", paste(sprintf('"%s"', missing_bioc), collapse = ", ")))
+        }
+        stop(
+            sprintf(
+                "%s requires the following optional package(s): %s. Install them with %s.",
+                feature,
+                paste(missing_pkgs, collapse = ", "),
+                paste(hints, collapse = " and ")
+            ),
+            call. = FALSE
+        )
+    }
+    invisible(TRUE)
+}
+
+validate_cell_ids <- function(cell_ids, label = "cell names") {
+    if (is.null(cell_ids) || !is.character(cell_ids) || length(cell_ids) == 0L) {
+        stop(sprintf("%s must be a non-empty character vector.", label), call. = FALSE)
+    }
+    if (anyNA(cell_ids) || any(!nzchar(cell_ids))) {
+        stop(sprintf("%s must not contain missing or empty identifiers.", label), call. = FALSE)
+    }
+    if (anyDuplicated(cell_ids)) {
+        stop(sprintf("%s must be unique (found duplicated cell identifiers).", label), call. = FALSE)
+    }
+    cell_ids
+}
+
+align_embedding_to_cells <- function(embedding, expected_cells, label = "embedding") {
+    if (!is.matrix(embedding) && !inherits(embedding, "Matrix")) {
+        stop(sprintf("%s must be a matrix.", label), call. = FALSE)
+    }
+    if (nrow(embedding) != length(expected_cells)) {
+        stop(
+            sprintf(
+                "%s has %d rows, expected %d to match input cells.",
+                label, nrow(embedding), length(expected_cells)
+            ),
+            call. = FALSE
+        )
+    }
+    if (ncol(embedding) < 1L) {
+        stop(sprintf("%s must have at least one column.", label), call. = FALSE)
+    }
+    emb_rows <- rownames(embedding)
+    if (is.null(emb_rows)) {
+        rownames(embedding) <- expected_cells
+        return(embedding)
+    }
+    validate_cell_ids(emb_rows, paste0(label, " rownames"))
+    idx <- match(expected_cells, emb_rows)
+    if (anyNA(idx)) {
+        stop(sprintf("%s rownames do not match the expected cell identifiers.", label), call. = FALSE)
+    }
+    if (!identical(idx, seq_along(expected_cells))) {
+        embedding <- embedding[idx, , drop = FALSE]
+    }
+    embedding
+}
+
+extract_clustassess_cell_order <- function(clustassess_object, expected_n_cells = NULL) {
+    canonical_cells <- NULL
+    check_dim_count <- function(n_obs, source_label) {
+        if (is.null(n_obs) || length(n_obs) != 1L || is.na(n_obs)) {
+            stop(sprintf("%s has invalid cell dimension.", source_label), call. = FALSE)
+        }
+        n_target <- if (!is.null(expected_n_cells)) expected_n_cells else if (!is.null(canonical_cells)) length(canonical_cells) else NULL
+        if (!is.null(n_target) && n_obs != n_target) {
+            stop(
+                sprintf("%s has %d cells, expected %d.", source_label, n_obs, n_target),
+                call. = FALSE
+            )
+        }
+    }
+    check_named_cells <- function(cells, source_label) {
+        if (is.null(cells)) {
+            return(invisible(NULL))
+        }
+        validate_cell_ids(cells, source_label)
+        check_dim_count(length(cells), source_label)
+        if (is.null(canonical_cells)) {
+            canonical_cells <<- cells
+        } else if (!identical(canonical_cells, cells)) {
+            stop(
+                sprintf(
+                    "Inconsistent cell ordering detected inside clustassess_object (%s does not match earlier configurations).",
+                    source_label
+                ),
+                call. = FALSE
+            )
+        }
+    }
+
+    if (!is.null(clustassess_object$feature_stability$embedding_list)) {
+        for (ft in names(clustassess_object$feature_stability$embedding_list)) {
+            by_step <- clustassess_object$feature_stability$embedding_list[[ft]]
+            for (sz in names(by_step)) {
+                emb <- by_step[[sz]]
+                if (!is.null(emb)) {
+                    lbl <- sprintf("feature_stability$embedding_list$%s$%s", ft, sz)
+                    check_dim_count(nrow(emb), lbl)
+                    check_named_cells(rownames(emb), lbl)
+                }
+            }
+        }
+    }
+
+    top_ftypes <- setdiff(names(clustassess_object), c("feature_stability", "feature_ordering", "colors"))
+    for (ft in top_ftypes) {
+        ft_obj <- clustassess_object[[ft]]
+        if (!is.list(ft_obj)) {
+            next
+        }
+        sz_names <- setdiff(names(ft_obj), "feature_list")
+        for (sz in sz_names) {
+            cfg <- ft_obj[[sz]]
+            if (!is.list(cfg)) {
+                next
+            }
+            if (!is.null(cfg$pca)) {
+                lbl <- sprintf("%s[[%s]]$pca", ft, sz)
+                check_dim_count(nrow(cfg$pca), lbl)
+                check_named_cells(rownames(cfg$pca), lbl)
+            }
+            if (!is.null(cfg$umap)) {
+                lbl <- sprintf("%s[[%s]]$umap", ft, sz)
+                check_dim_count(nrow(cfg$umap), lbl)
+                check_named_cells(rownames(cfg$umap), lbl)
+            }
+            if (!is.null(cfg$adj_matrix)) {
+                lbl <- sprintf("%s[[%s]]$adj_matrix", ft, sz)
+                check_dim_count(nrow(cfg$adj_matrix), paste0(lbl, " rows"))
+                check_dim_count(ncol(cfg$adj_matrix), paste0(lbl, " cols"))
+                check_named_cells(rownames(cfg$adj_matrix), paste0(lbl, " rownames"))
+                check_named_cells(colnames(cfg$adj_matrix), paste0(lbl, " colnames"))
+            }
+            n_check <- if (!is.null(canonical_cells)) length(canonical_cells) else expected_n_cells
+            if (!is.null(n_check) && !is.null(cfg$clustering_stability$split_by_k)) {
+                for (alg in names(cfg$clustering_stability$split_by_k)) {
+                    for (k_nm in names(cfg$clustering_stability$split_by_k[[alg]])) {
+                        entry <- cfg$clustering_stability$split_by_k[[alg]][[k_nm]]
+                        if (!is.null(entry$ecc)) {
+                            if (length(entry$ecc) != n_check) {
+                                stop(sprintf("%s[[%s]] ECC length (%d) does not match cell count (%d).", ft, sz, length(entry$ecc), n_check), call. = FALSE)
+                            }
+                            check_named_cells(names(entry$ecc), sprintf("%s[[%s]]$split_by_k$%s$%s$ecc", ft, sz, alg, k_nm))
+                        }
+                        if (!is.null(entry$partitions) && length(entry$partitions) > 0L) {
+                            mb1 <- entry$partitions[[1]]$mb
+                            if (length(mb1) != n_check) {
+                                stop(sprintf("%s[[%s]] membership length (%d) does not match cell count (%d).", ft, sz, length(mb1), n_check), call. = FALSE)
+                            }
+                            check_named_cells(names(mb1), sprintf("%s[[%s]]$split_by_k$%s$%s$mb", ft, sz, alg, k_nm))
+                        }
+                    }
+                }
+            }
+            if (!is.null(n_check) && !is.null(cfg$clustering_stability$split_by_resolution)) {
+                for (alg in names(cfg$clustering_stability$split_by_resolution)) {
+                    for (res_nm in names(cfg$clustering_stability$split_by_resolution[[alg]])) {
+                        entry <- cfg$clustering_stability$split_by_resolution[[alg]][[res_nm]]
+                        if (!is.null(entry$ecc)) {
+                            if (length(entry$ecc) != n_check) {
+                                stop(sprintf("%s[[%s]] resolution ECC length (%d) does not match cell count (%d).", ft, sz, length(entry$ecc), n_check), call. = FALSE)
+                            }
+                            check_named_cells(names(entry$ecc), sprintf("%s[[%s]]$split_by_resolution$%s$%s$ecc", ft, sz, alg, res_nm))
+                        }
+                        if (!is.null(entry$clusters)) {
+                            for (k_nm in names(entry$clusters)) {
+                                c_ent <- entry$clusters[[k_nm]]
+                                if (!is.null(c_ent$ecc)) {
+                                    if (length(c_ent$ecc) != n_check) {
+                                        stop(sprintf("%s[[%s]] resolution cluster ECC length (%d) does not match cell count (%d).", ft, sz, length(c_ent$ecc), n_check), call. = FALSE)
+                                    }
+                                    check_named_cells(names(c_ent$ecc), sprintf("%s[[%s]]$split_by_resolution$%s$%s$%s$ecc", ft, sz, alg, res_nm, k_nm))
+                                }
+                                if (!is.null(c_ent$partitions) && length(c_ent$partitions) > 0L) {
+                                    mb_r <- c_ent$partitions[[1]]$mb
+                                    if (length(mb_r) != n_check) {
+                                        stop(sprintf("%s[[%s]] resolution membership length (%d) does not match cell count (%d).", ft, sz, length(mb_r), n_check), call. = FALSE)
+                                    }
+                                    check_named_cells(names(mb_r), sprintf("%s[[%s]]$split_by_resolution$%s$%s$%s$mb", ft, sz, alg, res_nm, k_nm))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    canonical_cells
+}
+
+save_rds_atomic <- function(object, path) {
+    tmp_path <- tempfile(pattern = paste0(".", basename(path), ".tmp."), tmpdir = dirname(path))
+    on.exit({
+        if (file.exists(tmp_path)) {
+            unlink(tmp_path)
+        }
+    }, add = TRUE)
+    saveRDS(object, tmp_path)
+    ok <- isTRUE(suppressWarnings(file.rename(tmp_path, path)))
+    if (!ok) {
+        stop(sprintf("Failed to atomically finalize '%s'.", path), call. = FALSE)
+    }
+    invisible(path)
+}
+
+melt_matrix <- function(mat, preserve_dimnames = FALSE) {
+    mat <- as.matrix(mat)
+    nr <- nrow(mat)
+    nc <- ncol(mat)
+
+    convert_dim <- function(nms, n) {
+        if (is.null(nms)) {
+            return(seq_len(n))
+        }
+        if (isTRUE(preserve_dimnames)) {
+            return(factor(nms, levels = unique(nms)))
+        }
+        parsed <- utils::type.convert(nms, as.is = TRUE)
+        if (is.character(parsed)) {
+            return(factor(nms, levels = unique(nms)))
+        }
+        parsed
+    }
+
+    r_vals <- convert_dim(rownames(mat), nr)
+    c_vals <- convert_dim(colnames(mat), nc)
+
+    data.frame(
+        Var1 = rep(r_vals, times = nc),
+        Var2 = rep(c_vals, each = nr),
+        value = as.vector(mat),
+        stringsAsFactors = FALSE
+    )
+}
+
+melt_named_list <- function(x) {
+    vals <- list()
+    paths <- list()
+    lens <- integer()
+    k <- 0L
+    max_depth <- 0L
+
+    walk <- function(node, path) {
+        if (is.null(node)) {
+            return(invisible(NULL))
+        }
+        if (is.list(node) && !is.data.frame(node)) {
+            n <- length(node)
+            if (n == 0L) {
+                return(invisible(NULL))
+            }
+            nms <- names(node)
+            for (i in seq_len(n)) {
+                nm <- if (!is.null(nms) && !is.na(nms[[i]]) && nzchar(nms[[i]])) nms[[i]] else as.character(i)
+                walk(node[[i]], c(path, nm))
+            }
+        } else {
+            v <- as.vector(node)
+            lv <- length(v)
+            if (lv == 0L) {
+                return(invisible(NULL))
+            }
+            k <<- k + 1L
+            vals[[k]] <<- v
+            paths[[k]] <<- path
+            lens[[k]] <<- lv
+            if (length(path) > max_depth) {
+                max_depth <<- length(path)
+            }
+        }
+    }
+
+    walk(x, character())
+
+    if (k == 0L) {
+        return(data.frame(value = logical(0), stringsAsFactors = FALSE))
+    }
+
+    out <- list(value = unlist(vals, use.names = FALSE))
+    if (max_depth > 0L) {
+        for (d in seq.int(max_depth, 1L, by = -1L)) {
+            col_labels <- vapply(paths, function(p) {
+                if (length(p) >= d) p[[d]] else NA_character_
+            }, character(1))
+            out[[paste0("L", d)]] <- rep.int(col_labels, lens)
+        }
+    }
+
+    as.data.frame(out, stringsAsFactors = FALSE)
 }

@@ -18,9 +18,9 @@ weighted_element_consistency(
 \item An hclust object.
 }}
 
-\item{weights}{A numeric vector of weights for each clustering in
-\code{clustering_list}. If \code{NULL}, then all weights will be equal to 1. Defaults
-to \code{NULL}.}
+\item{weights}{A numeric vector of finite non-negative whole-number
+replication counts for each clustering in \code{clustering_list} (summing to at
+least 2). If \code{NULL}, all weights equal 1. Defaults to \code{NULL}.}
 
 \item{calculate_sim_matrix}{A logical value that indicates whether to
 calculate the similarity matrix or not along with the consistency score.

@@ -47,9 +47,9 @@ edges with weight under the pruning value will be removed. If the value is
 
 \item{clustering_algorithm}{An index indicating which community detection algorithm will
 be used: Louvain (1), Louvain refined (2), SLM (3), Leiden with the \code{leiden}
-package (4, or 5 for a dense matrix) or Leiden with the \code{leidenbase}
-package (6). More details can be found in the Seurat's \code{FindClusters}
-function.}
+package (4, or 5 for a dense matrix, deprecated), Leiden with the \code{leidenbase}
+package (6), or native C Leiden with \code{igraph::cluster_leiden()} (7). More
+details can be found in Seurat's \code{FindClusters} function.}
 
 \item{clustering_arguments}{A list of arguments that will be passed to the
 clustering algorithm. See the \code{FindClusters} function in Seurat for more details.}

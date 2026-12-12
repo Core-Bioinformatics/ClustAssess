@@ -48,11 +48,50 @@ changes.
 - Feature stability in PCA mode (`assess_feature_stability()`), PCA NN
   stability (`assess_nn_stability()`), and final clustering
   (`assess_clustering_stability()`) group jobs into balanced worker chunks
-  (contiguous seed chunks in Stages 1–2 and strided resolution/seed chunks in
-  Stage 3) when `ncores > 1`, reducing PSOCK task-scheduling and
-  result-collection overhead while restoring exact nested positions and seed
-  order. The single-cluster-count summary reuses the exact ECC already computed
-  by merging.
+  (contiguous seed chunks in Stages 1–2 and strided resolution/seed chunks
+  within bounded resolution batches in Stage 3) when `ncores > 1`, reducing
+  PSOCK task-scheduling and result-collection overhead while restoring exact
+  nested positions and seed order. The single-cluster-count summary reuses the
+  exact ECC already computed by merging.
+- `automatic_stability_assessment(..., include_umap_nn_assessment = TRUE)`
+  fuses UMAP kNN connected-component counting into the UMAP NN-stability pass
+  rather than running the identical `uwot::umap` + `RANN::nn2` ensemble twice
+  (falling back cleanly to pure-R `igraph::components()` when native symbols
+  are unavailable on uninitialized source-tree PSOCK workers).
+- `consensus_cluster()` uses a packed upper-triangular 32-bit integer state
+  (`src/calculate_pac.cpp`) that updates co-sampling, co-clustering, and
+  ambiguity counts incrementally per repetition without allocating or rescanning
+  full $n \times n$ consensus matrices. Packed state memory scales as
+  $O(n(n-1)/2 \cdot (1 + n_k))$ 32-bit integers; for large datasets
+  ($n > 5{,}000$), subsample or use geometric sketching before running PAC.
+- `write_objects()` streams expression variance/mean filtering and sorted HDF5
+  expression/rank serialization in two bounded row-chunk passes
+  ($O(\text{chunk\_size} \times n_{\text{cells}})$ peak memory) into a
+  transactional sibling staging directory so failed exports leave no partial
+  output files.
+- Native C-level Leiden clustering via `igraph::cluster_leiden()`
+  (`clustering_algorithm = 7`, `"Leiden_igraph"`) avoids Python/`reticulate`
+  overhead and dense adjacency conversion; `clustering_algorithm = 5`
+  (`"Leiden_matrix"`) is deprecated. For algorithm 7, explicit sparse zeros are
+  dropped, symmetric matrices retain their edge weights once, and directed or
+  asymmetric inputs assign unit weights where missing and collapse opposing
+  edges by summing weights (`igraph::as_undirected(mode = "collapse",
+  edge.attr.comb = "sum")`). The default objective is `"modularity"` (with
+  `"CPM"`, `num_starts`, and `num_iters`/`n_iterations` aliases supported;
+  multi-start keeps the highest-quality partition and restores `.Random.seed`).
+- Direct package `Imports` were reduced from 32 to 16 non-default packages by
+  retiring `reshape2` and moving Shiny app, HDF5, enrichment, and Python-Leiden
+  packages to `Suggests` with runtime checks. This slims direct `Imports` only;
+  transitive dependencies of core packages (such as `Seurat`) can still pull
+  some of those packages into a user library.
+- Shiny app modules isolate per-session state under
+  `session$rootScope()$userData$clustassess_env`, initialize each tab once in
+  newly generated `app.R` launchers, perform selective HDF5 subgroup reads with
+  precomputed hover grids/summaries in Graph Construction, and compute
+  vectorized contingency-table JSI with independent full marginals in Sandbox
+  and Comparison. Existing apps generated prior to 1.3.0 remain compatible, but
+  regenerating `app.R` is recommended to obtain the single-initialization
+  tab lifecycle.
 - Wilcoxon rank-sum scoring (`src/wilcox.cpp::wilcox_test()`) clears only
   touched rank-frequency slots per gene, accumulates tie statistics in `long
   double`, and falls back to an `O(n log n)` pair sort when `max_rank` is
@@ -67,7 +106,7 @@ equivalence and unused values, frequency-weighted average agreement, full ECS
 matrix ordering after ties, nested merge options,
 UMAP custom seeds and graph names, and
 installed-package PSOCK execution. These are fixes rather than claims of exact
-parity with broken baseline behavior; see [NEWS.md](NEWS.md).
+parity with broken baseline behavior; see [NEWS.md](https://core-bioinformatics.github.io/ClustAssess/news/index.html).
 
 UMAP respects an explicit `umap_arguments$n_neighbors`, capped at the cell count
 minus one; the default is 15. Earlier versions silently replaced explicit values
@@ -82,13 +121,15 @@ NN/SNN matrices at once, but gives up the previous worker-parallel graph-buildin
 stage. This can trade graph memory for wall-clock time; the net pipeline effect
 depends on the workload and worker count.
 
-Final clustering schedules all resolution/seed jobs for an algorithm together.
-This provides more jobs to distribute across workers, but retains every returned
-membership vector for that algorithm before summarizing resolutions. The previous
-schedule retained one resolution's memberships at a time. Peak memory can
-therefore increase for many resolutions and seeds. With `verbose = TRUE`, progress
-advances during summarization, after all clustering jobs for that algorithm
-finish; it is not live worker progress.
+Final clustering (`assess_clustering_stability()`) schedules resolutions in
+bounded batches inside a per-batch helper scope (`batch_size = 1` sequentially,
+`max(ncores, 4L)` in parallel). Each batch distributes strided resolution/seed
+chunks across workers, summarizes those resolutions immediately, and releases
+raw membership vectors before starting the next batch. This caps peak memory to
+at most `batch_size` resolutions while keeping multi-core workers saturated;
+each parallel batch still dispatches a fresh `foreach` step, and with
+`verbose = TRUE`, progress advances per completed batch rather than per
+individual worker job.
 
 Disabling repeated explicit `gc()` calls avoids forced collection pauses, but
 can also delay memory reclamation and change peak RSS. Set
@@ -208,7 +249,7 @@ Optional Python comparisons require separate environments. Keep object files
 during package checks (`--preclean`, without `--clean`) so compiled-code
 inspection can run. This differs from clean benchmark installations, which may
 remove objects afterward. Benchmark commands and privacy precautions are in
-[the benchmark guide](analysis/bench/README.md).
+[the benchmark guide](https://github.com/Core-Bioinformatics/ClustAssess/blob/release-1.3.0/analysis/bench/README.md).
 
 Build the pkgdown website from a clean checkout, as in CI, or a staging tree
 containing only intended public files. Its top-level Markdown auto-discovery

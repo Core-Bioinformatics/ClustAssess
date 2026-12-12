@@ -1,14 +1,15 @@
 # 3. The assessment of the stability for clustering paramters
 # (such as clustering method, number of clusters)
 
-algorithm_names <- c("Louvain", "Louvain.refined", "SLM", "Leiden", "Leiden_matrix", "Leidenbase")
+algorithm_names <- c("Louvain", "Louvain.refined", "SLM", "Leiden", "Leiden_matrix", "Leidenbase", "Leiden_igraph")
 algorithm_names_mapping <- list(
     Louvain = 1,
     Louvain.refined = 2,
     SLM = 3,
     Leiden = 4,
     Leiden_matrix = 5,
-    Leidenbase = 6
+    Leidenbase = 6,
+    Leiden_igraph = 7
 )
 
 # The point shapes of the clustering methods or configurations in the plots,
@@ -163,9 +164,9 @@ summarize_clustering_memberships <- function(clustering_memberships,
 #' @param ecs_thresh The ECS threshold used for merging similar clusterings.
 #' @param clustering_algorithm An index or a list of indexes indicating which community detection
 #' algorithm will be used: Louvain (1), Louvain refined (2), SLM (3), Leiden with
-#' the `leiden` package (4, or 5 for a dense matrix) or Leiden with the
-#' `leidenbase` package (6). More details can be found in the Seurat's
-#' `FindClusters` function. Defaults to `1:3`.
+#' the `leiden` package (4, or 5 for a dense matrix, deprecated), Leiden with the
+#' `leidenbase` package (6), or native C Leiden with `igraph::cluster_leiden()` (7).
+#' More details can be found in Seurat's `FindClusters` function. Defaults to `1:3`.
 #' @param clustering_arguments A list of additional arguments that will be passed to the
 #' clustering method. More details can be found in the Seurat's `FindClusters` function.
 #' @param verbose Boolean value used for displaying the progress bar.
@@ -220,23 +221,26 @@ assess_clustering_stability <- function(graph_adjacency_matrix,
     # TODO add leidenbase implementation for the algorithm = 4
     ncores <- foreach::getDoParWorkers()
     # check the parameters
-    if (!is.numeric(resolution)) {
-        stop("resolution parameter should be numeric")
+    if (!is.numeric(resolution) || any(!is.finite(resolution))) {
+        stop("resolution parameter should be a finite numeric vector")
     }
+    resolution <- unique(resolution)
 
-    if (!is.numeric(ecs_thresh) || length(ecs_thresh) > 1) {
+    if (!is.numeric(ecs_thresh) || length(ecs_thresh) != 1L || !is.finite(ecs_thresh)) {
         stop("ecs_thresh parameter should be numeric")
     }
 
-    if (!is.numeric(n_repetitions) || length(n_repetitions) > 1) {
-        stop("n_repetitions parameter should be numeric")
+    if (!is.numeric(n_repetitions) || length(n_repetitions) != 1L || !is.finite(n_repetitions) ||
+        n_repetitions < 1 || n_repetitions != floor(n_repetitions) || n_repetitions > .Machine$integer.max) {
+        stop("n_repetitions parameter should be a positive integer")
     }
     # convert n_repetitions to an integer
     n_repetitions <- as.integer(n_repetitions)
 
-    if (!is.numeric(clustering_algorithm) || !(all(clustering_algorithm %in% 1:6))) {
-        stop("algorithm should be a vector of numbers between 1 and 6")
+    if (!is.numeric(clustering_algorithm) || length(clustering_algorithm) == 0L || !(all(clustering_algorithm %in% 1:7))) {
+        stop("algorithm should be a non-empty vector of numbers between 1 and 7")
     }
+    preflight_clustering_algorithms(clustering_algorithm)
 
     if (!is.logical(verbose)) {
         stop("verbose parameter should be logical")
@@ -250,8 +254,8 @@ assess_clustering_stability <- function(graph_adjacency_matrix,
             length.out = n_repetitions
         )
     } else {
-        if (!is.numeric(seed_sequence)) {
-            stop("seed_sequence parameter should be numeric")
+        if (!is.numeric(seed_sequence) || length(seed_sequence) == 0L || any(!is.finite(seed_sequence))) {
+            stop("seed_sequence parameter should be a non-empty finite numeric vector")
         }
 
         seed_sequence <- as.integer(seed_sequence)
@@ -308,19 +312,6 @@ assess_clustering_stability <- function(graph_adjacency_matrix,
 
         alg_name <- algorithm_names[alg_index]
         current_clustering_arguments <- process_clustering_arguments(clustering_arguments, alg_index)
-        clustering_jobs <- data.frame(
-            res_index = rep(seq_along(resolution), each = length(seed_sequence)),
-            seed_index = rep(seq_along(seed_sequence), times = length(resolution)),
-            resolution = rep(resolution, each = length(seed_sequence)),
-            seed = rep(seed_sequence, times = length(resolution))
-        )
-        needed_vars <- c(
-            "clustering_jobs",
-            "clustering_functions",
-            "graph_adjacency_matrix_shared",
-            "current_clustering_arguments"
-        )
-        all_vars <- ls()
 
         if (verbose) {
             pb <- progress::progress_bar$new(
@@ -332,72 +323,121 @@ assess_clustering_stability <- function(graph_adjacency_matrix,
             pb$tick(0)
         }
 
-        # Strided chunking amortizes PSOCK RPC overhead across workers while
-        # mixing resolutions evenly per chunk for balanced execution.
-        n_jobs <- nrow(clustering_jobs)
-        job_chunks <- if (ncores > 1L && n_jobs > 1L) {
-            n_chunks <- min(n_jobs, ncores * 2L)
-            unname(split(seq_len(n_jobs), ((seq_len(n_jobs) - 1L) %% n_chunks) + 1L))
-        } else {
-            as.list(seq_len(n_jobs))
-        }
-        all_vars <- ls()
-
+        # Process resolutions in bounded batches inside a helper scope so
+        # raw partition vectors and loop locals expire immediately after each batch.
+        n_res <- length(resolution)
         result_object[[alg_name]] <- list()
-        clustering_job_chunks <- foreach::foreach(
-            chunk_job_indices = job_chunks,
-            .inorder = FALSE,
-            .noexport = all_vars[!(all_vars %in% needed_vars)],
-            .packages = package_needed
-        ) %dopar% {
-            lapply(chunk_job_indices, function(job_index) {
-                cl_result <- do.call(
-                    clustering_functions,
-                    c(
-                        list(
-                            object = graph_adjacency_matrix_shared,
-                            resolution = clustering_jobs$resolution[[job_index]],
-                            seed = clustering_jobs$seed[[job_index]]
-                        ),
-                        current_clustering_arguments
+        if (n_res == 0L) {
+            next
+        }
+        res_labels <- as.character(resolution)
+        if (anyDuplicated(res_labels)) {
+            res_labels <- sprintf("%.17g", resolution)
+            if (anyDuplicated(res_labels)) {
+                stop("Distinct resolution values collide even at full double precision formatting.", call. = FALSE)
+            }
+        }
+        batch_size <- if (ncores <= 1L) 1L else max(as.integer(ncores), 4L)
+        batch_starts <- seq.int(1L, n_res, by = batch_size)
+
+        run_resolution_batch <- function(batch_resolutions,
+                                         graph_adjacency_matrix_shared,
+                                         clustering_functions,
+                                         current_clustering_arguments) {
+            n_batch_res <- length(batch_resolutions)
+            clustering_jobs <- data.frame(
+                local_res_index = rep(seq_len(n_batch_res), each = length(seed_sequence)),
+                seed_index = rep(seq_along(seed_sequence), times = n_batch_res),
+                resolution = rep(batch_resolutions, each = length(seed_sequence)),
+                seed = rep(seed_sequence, times = n_batch_res)
+            )
+            needed_vars <- c(
+                "clustering_jobs",
+                "clustering_functions",
+                "graph_adjacency_matrix_shared",
+                "current_clustering_arguments"
+            )
+
+            # Strided chunking amortizes PSOCK RPC overhead across workers while
+            # mixing resolutions evenly per chunk for balanced execution.
+            n_jobs <- nrow(clustering_jobs)
+            job_chunks <- if (ncores > 1L && n_jobs > 1L) {
+                n_chunks <- min(n_jobs, ncores * 2L)
+                unname(split(seq_len(n_jobs), ((seq_len(n_jobs) - 1L) %% n_chunks) + 1L))
+            } else {
+                as.list(seq_len(n_jobs))
+            }
+            all_vars <- ls()
+
+            clustering_job_chunks <- foreach::foreach(
+                chunk_job_indices = job_chunks,
+                .inorder = FALSE,
+                .noexport = all_vars[!(all_vars %in% needed_vars)],
+                .packages = package_needed
+            ) %dopar% {
+                lapply(chunk_job_indices, function(job_index) {
+                    cl_result <- do.call(
+                        clustering_functions,
+                        c(
+                            list(
+                                object = graph_adjacency_matrix_shared,
+                                resolution = clustering_jobs$resolution[[job_index]],
+                                seed = clustering_jobs$seed[[job_index]]
+                            ),
+                            current_clustering_arguments
+                        )
                     )
-                )
 
-                list(
-                    res_index = clustering_jobs$res_index[[job_index]],
-                    seed_index = clustering_jobs$seed_index[[job_index]],
-                    mb = cl_result
-                )
-            })
-        }
-
-        partitions_by_resolution <- vector("list", length(resolution))
-        for (i in seq_along(partitions_by_resolution)) {
-            partitions_by_resolution[[i]] <- vector("list", length(seed_sequence))
-        }
-
-        for (chunk_results in clustering_job_chunks) {
-            for (job_result in chunk_results) {
-                partitions_by_resolution[[job_result$res_index]][[job_result$seed_index]] <-
-                    job_result$mb
-            }
-        }
-
-        for (res_index in seq_along(resolution)) {
-            res <- resolution[res_index]
-            if (verbose) {
-                pb$tick(0, tokens = list(res = res))
+                    list(
+                        local_res_index = clustering_jobs$local_res_index[[job_index]],
+                        seed_index = clustering_jobs$seed_index[[job_index]],
+                        mb = cl_result
+                    )
+                })
             }
 
-            result_object[[alg_name]][[as.character(res)]] <-
-                summarize_clustering_memberships(
-                    clustering_memberships = partitions_by_resolution[[res_index]],
+            partitions_by_batch <- vector("list", n_batch_res)
+            for (i in seq_len(n_batch_res)) {
+                partitions_by_batch[[i]] <- vector("list", length(seed_sequence))
+            }
+
+            for (chunk_results in clustering_job_chunks) {
+                for (job_result in chunk_results) {
+                    partitions_by_batch[[job_result$local_res_index]][[job_result$seed_index]] <-
+                        job_result$mb
+                }
+            }
+
+            batch_summaries <- vector("list", n_batch_res)
+            names(batch_summaries) <- res_labels[match(batch_resolutions, resolution)]
+            for (local_idx in seq_len(n_batch_res)) {
+                res <- batch_resolutions[local_idx]
+                if (verbose) {
+                    pb$tick(0, tokens = list(res = res))
+                }
+                batch_summaries[[local_idx]] <- summarize_clustering_memberships(
+                    clustering_memberships = partitions_by_batch[[local_idx]],
                     seed_sequence = seed_sequence,
                     ecs_thresh = ecs_thresh
                 )
+                if (verbose) {
+                    pb$tick(tokens = list(res = res))
+                }
+            }
+            batch_summaries
+        }
 
-            if (verbose) {
-                pb$tick(tokens = list(res = res))
+        for (batch_start in batch_starts) {
+            batch_end <- min(batch_start + batch_size - 1L, n_res)
+            batch_resolutions <- resolution[seq.int(batch_start, batch_end)]
+            batch_summaries <- run_resolution_batch(
+                batch_resolutions = batch_resolutions,
+                graph_adjacency_matrix_shared = graph_adjacency_matrix_shared,
+                clustering_functions = clustering_functions,
+                current_clustering_arguments = current_clustering_arguments
+            )
+            for (res_key in names(batch_summaries)) {
+                result_object[[alg_name]][[res_key]] <- batch_summaries[[res_key]]
             }
         }
     }
@@ -480,7 +520,7 @@ plot_clustering_per_value_stability <- function(clust_object,
         })
     })
 
-    melted_df <- reshape2::melt(ecc_vals)
+    melted_df <- melt_named_list(ecc_vals)
     colnames(melted_df) <- c("ecc", value_type, "method")
     melted_df$method <- factor(melted_df$method)
     unique_vals <- stringr::str_sort(unique(melted_df[[value_type]]), numeric = TRUE)
@@ -567,7 +607,7 @@ plot_clustering_overall_stability <- function(clust_object,
         }
     )
 
-    melted_df <- reshape2::melt(ecc_vals)
+    melted_df <- melt_named_list(ecc_vals)
     colnames(melted_df) <- c("ecc", value_type, "method")
     melted_df$method <- factor(melted_df$method)
     melted_df[[value_type]] <- factor(melted_df[[value_type]])
@@ -653,7 +693,7 @@ plot_clustering_difference_facet <- function(clust_object,
         stop("The embedding should have at least two dimensions!")
     }
 
-    melt_obj <- reshape2::melt(clust_object$all)
+    melt_obj <- melt_named_list(clust_object$all)
 
     n_embeeding_repetitions <- nrow(melt_obj) / npoints
 
@@ -790,7 +830,7 @@ plot_k_resolution_corresp <- function(clust_object,
                 y$partitions[[1]]$freq
             })
         })
-        temp_appereances <- reshape2::melt(list_appereances)
+        temp_appereances <- melt_named_list(list_appereances)
         colnames(temp_appereances) <- c(
             "freq_partition",
             "number_clusters",
@@ -955,7 +995,7 @@ plot_k_n_partitions <- function(clust_object,
     for (i in seq_along(clust_object)) {
         partition_object <- clust_object[[i]]
 
-        unique_parts_temp <- reshape2::melt(lapply(partition_object, function(x) {
+        unique_parts_temp <- melt_named_list(lapply(partition_object, function(x) {
             length(x$partitions)
         }))
         colnames(unique_parts_temp) <- c("n.partitions", "n.clusters")
@@ -1203,7 +1243,7 @@ clust_hierplot_create_dfs <- function(df, consistency_list, edge_threshold = 0.3
 #' The data frame should have a partition on each column and the number of
 #' clusters should be ordered. The consistency list should contain the ECC
 #' distribution vector for each partition.
-#' 
+#'
 #' @note All partitions should have the same number of cells.
 #' @noRd
 plot_clust_hierarchical_default <- function(clustering_df,
@@ -1242,7 +1282,7 @@ plot_clust_hierarchical_default <- function(clustering_df,
 
 #' @title Hierarchical relationship between partitions with different number of
 #' clusters
-#' 
+#'
 #' @description After assessing the stability of the clustering step, the user
 #' can visualise the relationship between the partitions as the number of
 #' clusters changes. The aim is to understand the hierarchical relationship
@@ -1254,11 +1294,12 @@ plot_clust_hierarchical_default <- function(clustering_df,
 #' the stability of the relationship between the clusters. The thickness of the
 #' edges will indicate the number of cells that are shared between the two
 #' clusters.
-#' 
+#'
 #' @param clustering_assessment An object returned by the
 #' `assess_clustering_stability` method.
 #' @param clustering_method A string that specifies the clustering method.
-#' Should be one of the following: 'Louvain', 'Louvain.refined', 'SLM', 'Leiden'.
+#' Should be one of the following: 'Louvain', 'Louvain.refined', 'SLM', 'Leiden',
+#' 'Leiden_matrix', 'Leidenbase', or 'Leiden_igraph'.
 #' If `NULL`, the first clustering method will be used. Defaults to `NULL`.
 #' @param k A vector of integers that specifies the number of clusters. If
 #' `NULL`, all available values will be used. Defaults to `NULL`.

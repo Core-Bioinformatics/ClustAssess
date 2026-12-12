@@ -158,84 +158,52 @@ Other information
 <p><code>install.packages("ClustAssess")</code></p>
 <p>or from github using remotes:</p>
 <p><code>remotes::install_github("Core-Bioinformatics/ClustAssess")</code></p>
-<p>The following packages are required for ClustAssess:</p>
+<p>The following core packages are direct <code>Imports</code> of ClustAssess (16 non-default packages plus <code>utils</code>):</p>
 <ul>
 <li>dplyr</li>
-<li>DT</li>
 <li>fastcluster</li>
 <li>foreach</li>
-<li>glue</li>
-<li>Gmedian</li>
 <li>ggnewscale</li>
 <li>ggplot2</li>
-<li>ggrastr</li>
-<li>ggrepel</li>
-<li>gprofiler2</li>
+<li>glue</li>
 <li>igraph</li>
-<li>jsonlite</li>
-<li>leiden</li>
 <li>Matrix (&gt;= 1.5.0)</li>
 <li>matrixStats</li>
-<li>progress</li>
-<li>stringr</li>
 <li>paletteer</li>
-<li>plotly</li>
-<li>qualpalr (&gt;= 1.0.0)</li>
+<li>progress</li>
 <li>RANN</li>
-<li>reshape2</li>
 <li>rlang</li>
 <li>Seurat</li>
-<li>shiny</li>
-<li>shinyjs</li>
-<li>shinyLP</li>
-<li>shinyWidgets</li>
+<li>stringr</li>
 <li>utils</li>
 <li>uwot</li>
-<li>vioplot</li>
-<li>zip</li>
 </ul>
-<p>To use all stability-based assessment methods, and run all examples and vignettes, the following packages are also needed:</p>
+<p>Optional packages in <code>Suggests</code> enable the interactive Shiny application, HDF5 app export, enrichment analysis, alternative Leiden backends, parallel memory sharing, and Monocle conversion:</p>
 <ul>
-<li>colourpicker</li>
-<li>ComplexHeatmap</li>
-<li>dbscan</li>
-<li>DelayedMatrixStats</li>
-<li>dendextend</li>
-<li>devtools</li>
-<li>doParallel</li>
-<li>doRNG</li>
-<li>e1071</li>
-<li>irlba</li>
-<li>knitr</li>
-<li>leidenbase</li>
-<li>monocle3</li>
-<li>patchwork</li>
-<li>ragg</li>
-<li>reactlog</li>
-<li>rhdf5</li>
-<li>rmarkdown</li>
-<li>RhpcBLASctl</li>
-<li>scales</li>
-<li>SeuratData</li>
-<li>SeuratObject</li>
-<li>SharedObject</li>
-<li>styler</li>
-<li>testthat</li>
+<li>
+<strong>Shiny app &amp; HDF5 export:</strong> shiny, shinyjs, shinyLP, shinyWidgets, DT, plotly, vioplot, rhdf5, ComplexHeatmap, colourpicker, Gmedian, ggrastr, ggrepel, gprofiler2, jsonlite, qualpalr (&gt;= 1.0.0), ragg, scales, styler, zip</li>
+<li>
+<strong>Optional Leiden, parallel, PCA &amp; conversion backends:</strong> leidenbase, leiden, reticulate, doParallel, SharedObject, RhpcBLASctl, irlba, DelayedMatrixStats, monocle3, SeuratObject, data.table, patchwork, devtools, rmarkdown, testthat (&gt;= 3.2.0)</li>
 </ul>
-<p>To manually install the required dependencies, please use the following commands:</p>
+<p>Native C-level Leiden clustering via <code><a href="https://r.igraph.org/reference/cluster_leiden.html" class="external-link">igraph::cluster_leiden()</a></code> (<code>clustering_algorithm = 7</code>, <code>"Leiden_igraph"</code>) is available out of the box with no Python dependency.</p>
+<p>To manually install the core direct dependencies:</p>
 <div class="sourceCode" id="cb1"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="fu"><a href="https://rdrr.io/r/utils/install.packages.html" class="external-link">install.packages</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"dplyr"</span>, <span class="st">"DT"</span>, <span class="st">"fastcluster"</span>, <span class="st">"foreach"</span>, <span class="st">"glue"</span>, <span class="st">"Gmedian"</span>, <span class="st">"ggnewscale"</span>, <span class="st">"ggplot2"</span>, <span class="st">"ggrastr"</span>, <span class="st">"ggrepel"</span>, <span class="st">"gprofiler2"</span>, <span class="st">"igraph"</span>, <span class="st">"jsonlite"</span>, <span class="st">"leiden"</span>, <span class="st">"Matrix"</span>, <span class="st">"matrixStats"</span>, <span class="st">"progress"</span>, <span class="st">"stringr"</span>, <span class="st">"paletteer"</span>, <span class="st">"plotly"</span>, <span class="st">"qualpalr"</span>, <span class="st">"RANN"</span>, <span class="st">"reshape2"</span>, <span class="st">"rlang"</span>, <span class="st">"Seurat"</span>, <span class="st">"shiny"</span>, <span class="st">"shinyjs"</span>, <span class="st">"shinyLP"</span>, <span class="st">"shinyWidgets"</span>, <span class="st">"uwot"</span>, <span class="st">"vioplot"</span>, <span class="st">"zip"</span><span class="op">)</span>, Ncpus <span class="op">=</span> <span class="fl">1</span><span class="op">)</span></span></code></pre></div>
-<p>To manually install the suggested dependencies, please use the following commands:</p>
+<code class="sourceCode R"><span><span class="fu"><a href="https://rdrr.io/r/utils/install.packages.html" class="external-link">install.packages</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"dplyr"</span>, <span class="st">"fastcluster"</span>, <span class="st">"foreach"</span>, <span class="st">"ggnewscale"</span>, <span class="st">"ggplot2"</span>, <span class="st">"glue"</span>, <span class="st">"igraph"</span>, <span class="st">"Matrix"</span>, <span class="st">"matrixStats"</span>, <span class="st">"paletteer"</span>, <span class="st">"progress"</span>, <span class="st">"RANN"</span>, <span class="st">"rlang"</span>, <span class="st">"Seurat"</span>, <span class="st">"stringr"</span>, <span class="st">"uwot"</span><span class="op">)</span>, Ncpus <span class="op">=</span> <span class="fl">1</span><span class="op">)</span></span></code></pre></div>
+<p>To install optional dependencies for the ClustAssess Shiny app and HDF5 export:</p>
 <div class="sourceCode" id="cb2"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="fu"><a href="https://rdrr.io/r/utils/install.packages.html" class="external-link">install.packages</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"colourpicker"</span>, <span class="st">"devtools"</span>, <span class="st">"doParallel"</span>, <span class="st">"doRNG"</span>, <span class="st">"irlba"</span>, <span class="st">"knitr"</span>, <span class="st">"leidenbase"</span>, <span class="st">"patchwork"</span>, <span class="st">"ragg"</span>, <span class="st">"rmarkdown"</span>, <span class="st">"RhpcBLASctl"</span>, <span class="st">"scales"</span>, <span class="st">"SeuratObject"</span>, <span class="st">"styler"</span>, <span class="st">"testthat"</span><span class="op">)</span>, Ncpus <span class="op">=</span> <span class="fl">1</span><span class="op">)</span></span>
+<code class="sourceCode R"><span><span class="fu"><a href="https://rdrr.io/r/utils/install.packages.html" class="external-link">install.packages</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"shiny"</span>, <span class="st">"shinyjs"</span>, <span class="st">"shinyLP"</span>, <span class="st">"shinyWidgets"</span>, <span class="st">"DT"</span>, <span class="st">"plotly"</span>, <span class="st">"vioplot"</span>, <span class="st">"colourpicker"</span>, <span class="st">"Gmedian"</span>, <span class="st">"ggrastr"</span>, <span class="st">"ggrepel"</span>, <span class="st">"gprofiler2"</span>, <span class="st">"jsonlite"</span>, <span class="st">"qualpalr"</span>, <span class="st">"ragg"</span>, <span class="st">"scales"</span>, <span class="st">"styler"</span>, <span class="st">"zip"</span><span class="op">)</span>, Ncpus <span class="op">=</span> <span class="fl">1</span><span class="op">)</span></span>
 <span></span>
 <span><span class="fu"><a href="https://rdrr.io/r/utils/install.packages.html" class="external-link">install.packages</a></span><span class="op">(</span><span class="st">"BiocManager"</span><span class="op">)</span></span>
-<span><span class="fu">BiocManager</span><span class="fu">::</span><span class="fu"><a href="https://bioconductor.github.io/BiocManager/reference/install.html" class="external-link">install</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"ComplexHeatmap"</span>, <span class="st">"DelayedMatrixStats"</span>, <span class="st">"rhdf5"</span><span class="op">)</span><span class="op">)</span></span>
+<span><span class="fu">BiocManager</span><span class="fu">::</span><span class="fu"><a href="https://bioconductor.github.io/BiocManager/reference/install.html" class="external-link">install</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"ComplexHeatmap"</span>, <span class="st">"rhdf5"</span><span class="op">)</span><span class="op">)</span></span></code></pre></div>
+<p>To install optional parallel, alternative Leiden, and conversion dependencies:</p>
+<div class="sourceCode" id="cb3"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="fu"><a href="https://rdrr.io/r/utils/install.packages.html" class="external-link">install.packages</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"data.table"</span>, <span class="st">"devtools"</span>, <span class="st">"doParallel"</span>, <span class="st">"irlba"</span>, <span class="st">"leiden"</span>, <span class="st">"leidenbase"</span>, <span class="st">"patchwork"</span>, <span class="st">"reticulate"</span>, <span class="st">"rmarkdown"</span>, <span class="st">"RhpcBLASctl"</span>, <span class="st">"SeuratObject"</span>, <span class="st">"testthat"</span><span class="op">)</span>, Ncpus <span class="op">=</span> <span class="fl">1</span><span class="op">)</span></span>
 <span></span>
-<span><span class="fu">devtools</span><span class="fu">::</span><span class="fu"><a href="https://devtools.r-lib.org/reference/install-deprecated.html" class="external-link">install_github</a></span><span class="op">(</span><span class="st">'cole-trapnell-lab/monocle3'</span><span class="op">)</span></span>
+<span><span class="fu">BiocManager</span><span class="fu">::</span><span class="fu"><a href="https://bioconductor.github.io/BiocManager/reference/install.html" class="external-link">install</a></span><span class="op">(</span><span class="st">"DelayedMatrixStats"</span><span class="op">)</span></span>
+<span><span class="fu">devtools</span><span class="fu">::</span><span class="fu"><a href="https://devtools.r-lib.org/reference/install-deprecated.html" class="external-link">install_github</a></span><span class="op">(</span><span class="st">"cole-trapnell-lab/monocle3"</span><span class="op">)</span></span>
 <span><span class="fu">devtools</span><span class="fu">::</span><span class="fu"><a href="https://devtools.r-lib.org/reference/install-deprecated.html" class="external-link">install_github</a></span><span class="op">(</span><span class="st">"Jiefei-Wang/SharedObject"</span><span class="op">)</span></span></code></pre></div>
 <p>To manually install the packages that are exclusively used to build the vignettes, please use the following commands:</p>
-<div class="sourceCode" id="cb3"><pre class="downlit sourceCode r">
+<div class="sourceCode" id="cb4"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="fu">devtools</span><span class="fu">::</span><span class="fu"><a href="https://devtools.r-lib.org/reference/install-deprecated.html" class="external-link">install_github</a></span><span class="op">(</span><span class="st">'satijalab/seurat-data'</span><span class="op">)</span></span>
 <span><span class="fu"><a href="https://rdrr.io/r/utils/install.packages.html" class="external-link">install.packages</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"harmony"</span>, <span class="st">"Signac"</span><span class="op">)</span><span class="op">)</span></span>
 <span><span class="fu">BiocManager</span><span class="fu">::</span><span class="fu"><a href="https://bioconductor.github.io/BiocManager/reference/install.html" class="external-link">install</a></span><span class="op">(</span><span class="st">"Rsamtools"</span><span class="op">)</span></span></code></pre></div>
@@ -312,7 +280,7 @@ Other information
 </div>
 
 <div class="pkgdown-footer-right">
-  <p>Site built with <a href="https://pkgdown.r-lib.org/" class="external-link">pkgdown</a> 2.2.0.</p>
+  <p>Site built with <a href="https://pkgdown.r-lib.org/" class="external-link">pkgdown</a> 2.2.1.</p>
 </div>
 
     </footer>

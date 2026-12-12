@@ -35,9 +35,9 @@ sequence will be built starting from 1 with a step of 100.}
 
 \item{clustering_algorithm}{An index or a list of indexes indicating which community detection
 algorithm will be used: Louvain (1), Louvain refined (2), SLM (3), Leiden with
-the \code{leiden} package (4, or 5 for a dense matrix) or Leiden with the
-\code{leidenbase} package (6). More details can be found in the Seurat's
-\code{FindClusters} function. Defaults to \code{1:3}.}
+the \code{leiden} package (4, or 5 for a dense matrix, deprecated), Leiden with the
+\code{leidenbase} package (6), or native C Leiden with \code{igraph::cluster_leiden()} (7).
+More details can be found in Seurat's \code{FindClusters} function. Defaults to \code{1:3}.}
 
 \item{clustering_arguments}{A list of additional arguments that will be passed to the
 clustering method. More details can be found in the Seurat's \code{FindClusters} function.}
@@ -47,9 +47,9 @@ clustering method. More details can be found in the Seurat's \code{FindClusters}
 \value{
 A list having two fields:
 \itemize{
-\item \code{split_by_resolution} - a list that contains, for each clustering method and
-each resolution value, the merged partitions grouped by cluster count and their
-EC consistency across seeds
+\item \code{split_by_resolution} - a list that contains, for each clustering method
+and each resolution value, the merged partitions grouped by cluster count and
+their EC consistency across seeds
 \item \code{split_by_k} - a list that contains, for each clustering method and each
 observed number of clusters \code{k}, the merged partitions and EC consistency
 aggregated across resolutions producing \code{k} clusters

@@ -51,7 +51,7 @@ test_that("native weighted_element_consistency and sim_matrix match pairwise R b
 
     for (nm in names(cases)) {
         parts <- cases[[nm]]
-        w_list <- list(NULL, seq_along(parts), stats::runif(length(parts), 0.5, 4.0))
+        w_list <- list(NULL, seq_along(parts), c(0L, sample.int(5L, length(parts) - 1L, replace = TRUE)))
         for (w in w_list) {
             for (calc_mat in c(FALSE, TRUE)) {
                 expect_identical(

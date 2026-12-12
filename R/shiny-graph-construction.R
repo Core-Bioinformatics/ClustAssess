@@ -12,6 +12,7 @@
 #'
 #' @export
 ui_graph_construction <- function(id) {
+    require_optional_packages(c("shiny", "shinyWidgets"), "ui_graph_construction()")
     ns <- shiny::NS(id)
     shiny::absolutePanel(
         id = "selection_info",
@@ -259,6 +260,31 @@ ui_graph_construction <- function(id) {
 }
 ####### SERVER #######
 
+resolve_nn_boxplot_click <- function(click_x, obj) {
+    if (length(obj) == 0L || is.null(click_x) || is.na(click_x)) {
+        return(NULL)
+    }
+    n_neigh_vals <- sort.int(as.integer(unique(unlist(lapply(obj, names), use.names = FALSE))))
+    col <- round(click_x)
+    if (is.na(col) || col < 1L || col > length(n_neigh_vals)) {
+        return(NULL)
+    }
+    val <- n_neigh_vals[col]
+    configs <- sort(names(obj))
+    if (length(configs) == 0L) {
+        return(NULL)
+    }
+    if (click_x < 0.5) {
+        selection <- configs[1]
+    } else {
+        steps <- length(configs)
+        input_steps <- (click_x - (0.5 + (col - 1))) * steps
+        selected_config <- min(max(1L, ceiling(input_steps)), steps)
+        selection <- configs[selected_config]
+    }
+    list(selection = selection, val = val)
+}
+
 #' Server - Graph construction module
 #'
 #' @description Creates the backend interface for the graph construction
@@ -273,25 +299,61 @@ ui_graph_construction <- function(id) {
 #'
 #' @export
 server_graph_construction <- function(id, chosen_config) {
+    require_optional_packages(c("shiny", "rhdf5"), "server_graph_construction()")
     shiny::moduleServer(
         id,
         function(input, output, session) {
-            # Reactive for first plot
+            env <- get_session_env(session)
 
-            chosen_config <- shiny::isolate(chosen_config())
-            temp_list <- rhdf5::h5read("stability.h5", paste(unlist(chosen_config[1]), unlist(chosen_config[2]), sep = "/"))
-            temp_list$pca <- NULL
-            temp_list$stable_config <- NULL
-            temp_list$clustering_stability <- NULL
-            add_env_variable("stab_obj", temp_list)
+            gc_stab_obj <- shiny::reactive({
+                cfg <- eval_reactive_input(chosen_config)
+                shiny::req(cfg, length(cfg) >= 2L)
+                prefix <- paste(unlist(cfg[1]), unlist(cfg[2]), sep = "/")
+                nn_prefix <- paste(prefix, "nn_stability", sep = "/")
+                temp_list <- list(
+                    umap = rhdf5::h5read("stability.h5", paste(prefix, "umap", sep = "/")),
+                    nn_conn_comps = rhdf5::h5read("stability.h5", paste(prefix, "nn_conn_comps", sep = "/")),
+                    nn_stability = list(
+                        n_neigh_k_corresp = rhdf5::h5read("stability.h5", paste(nn_prefix, "n_neigh_k_corresp", sep = "/")),
+                        n_neigh_ec_consistency = rhdf5::h5read("stability.h5", paste(nn_prefix, "n_neigh_ec_consistency", sep = "/")),
+                        n_different_partitions = rhdf5::h5read("stability.h5", paste(nn_prefix, "n_different_partitions", sep = "/"))
+                    )
+                )
+                env$stab_obj_graph_constr <- temp_list
+                temp_list
+            })
 
-            add_env_variable("current_tab", "Graph Construction")
-            rm(temp_list)
-            gc()
+            k_hover_index <- shiny::reactive({
+                k_by_config <- gc_stab_obj()$nn_stability$n_neigh_k_corresp
+                summaries <- lapply(k_by_config, function(by_nn) {
+                    lapply(by_nn, function(vals) {
+                        v <- as.numeric(vals)
+                        c(max = max(v), min = min(v), iqr = stats::IQR(v))
+                    })
+                })
+                n_neigh_vals <- sort.int(as.integer(unique(unlist(lapply(k_by_config, names), use.names = FALSE))))
+                list(summaries = summaries, n_neigh_vals = n_neigh_vals)
+            })
 
-            options <- names(pkg_env$stab_obj$nn_stability$n_different_partitions)
+            ecc_hover_index <- shiny::reactive({
+                ecc_by_config <- gc_stab_obj()$nn_stability$n_neigh_ec_consistency
+                summaries <- lapply(ecc_by_config, function(by_nn) {
+                    lapply(by_nn, function(vals) {
+                        rounded <- round(as.numeric(vals), digits = 2)
+                        c(
+                            max = max(rounded),
+                            min = min(rounded),
+                            iqr = stats::IQR(rounded)
+                        )
+                    })
+                })
+                n_neigh_vals <- sort.int(as.integer(unique(unlist(lapply(ecc_by_config, names), use.names = FALSE))))
+                list(summaries = summaries, n_neigh_vals = n_neigh_vals)
+            })
+
             output$sel_conn_comps_render <- shiny::renderUI({
                 ns <- session$ns
+                options <- names(gc_stab_obj()$nn_stability$n_different_partitions)
                 shiny::checkboxGroupInput(
                     inputId = ns("sel_conn_comps"),
                     label = "Select configurations:",
@@ -302,9 +364,9 @@ server_graph_construction <- function(id, chosen_config) {
             })
             shiny::outputOptions(output, "sel_conn_comps_render", suspendWhenHidden = FALSE)
 
-            options <- names(pkg_env$stab_obj$nn_stability$n_different_partitions)
             output$sel_stab_render <- shiny::renderUI({
                 ns <- session$ns
+                options <- names(gc_stab_obj()$nn_stability$n_different_partitions)
                 shiny::checkboxGroupInput(
                     inputId = ns("sel_stab"),
                     label = "Select configurations:",
@@ -316,11 +378,12 @@ server_graph_construction <- function(id, chosen_config) {
             shiny::outputOptions(output, "sel_stab_render", suspendWhenHidden = FALSE)
 
             plot_conn_comps_Input <- shiny::reactive({
+                stab <- gc_stab_obj()
                 title_size <- input$title_size1
                 axis_size <- input$axis_size1
                 legend_size <- input$legend_size1
 
-                temp_gplot_obj <- plot_connected_comps_evolution(pkg_env$stab_obj$nn_conn_comps) +
+                temp_gplot_obj <- plot_connected_comps_evolution(stab$nn_conn_comps) +
                     ggplot2::theme(
                         axis.title = ggplot2::element_text(size = axis_size),
                         axis.text = ggplot2::element_text(size = axis_size),
@@ -330,10 +393,9 @@ server_graph_construction <- function(id, chosen_config) {
                     )
 
                 if (input$palette_plot_conn_comps == "col_4") {
-
                     return(
                         temp_gplot_obj +
-                            ggplot2::scale_fill_manual(values = pkg_env$discrete_colors[[as.character(length(pkg_env$stab_obj$nn_conn_comps))]])
+                            ggplot2::scale_fill_manual(values = get_discrete_colours(length(stab$nn_conn_comps), env))
                     )
                 }
 
@@ -383,24 +445,26 @@ server_graph_construction <- function(id, chosen_config) {
             )
             # Add hovering output for second plot, and add the text box
             output$hover_info <- shiny::renderUI({
-                if (is.null(input$nn_hover)) {
+                if (is.null(input$nn_hover) || length(input$sel_conn_comps) == 0L) {
                     shiny::HTML(paste(shiny::strong("Hover over the plot to see more")))
                 } else {
+                    idx <- k_hover_index()
+                    summaries <- idx$summaries[input$sel_conn_comps]
+                    n_neigh_vals <- idx$n_neigh_vals
                     col <- round(input$nn_hover$x)
-                    obj <- pkg_env$stab_obj$nn_stability$n_neigh_k_corresp[input$sel_conn_comps]
-                    obj <- reshape2::melt(obj)
-                    val <- sort.int(as.integer(unique(obj$L2)))[col]
-                    configs <- unique(obj$L1)
+                    if (is.na(col) || col < 1L || col > length(n_neigh_vals)) {
+                        return(shiny::HTML(paste(shiny::strong("Hover over a boxplot column to see more"))))
+                    }
+                    val <- n_neigh_vals[col]
+                    val_key <- as.character(val)
 
                     out <- paste0(shiny::strong("Selected number of neighbours: "), val, "<br/>", "<br/>")
-                    for (config in configs) {
-                        filt_obj <- obj[obj$L1 == config, ]
-
-                        maxi <- max(filt_obj$value[filt_obj$L2 == val])
-                        mini <- min(filt_obj$value[filt_obj$L2 == val])
-                        iqr <- stats::IQR(filt_obj$value[filt_obj$L2 == val])
-
-                        tmp_out <- paste0(shiny::strong(config), "<br/>", "Max: ", maxi, "<br/>", "Min: ", mini, "<br/>", "IQR: ", iqr, "<br/>", "<br/>")
+                    for (config in names(summaries)) {
+                        st <- summaries[[config]][[val_key]]
+                        if (is.null(st)) {
+                            next
+                        }
+                        tmp_out <- paste0(shiny::strong(config), "<br/>", "Max: ", st[["max"]], "<br/>", "Min: ", st[["min"]], "<br/>", "IQR: ", st[["iqr"]], "<br/>", "<br/>")
                         out <- paste0(out, tmp_out)
                     }
                     shiny::HTML(paste(out, sep = ""))
@@ -417,7 +481,7 @@ server_graph_construction <- function(id, chosen_config) {
                         ggplot2::theme_void())
                 }
 
-                obj <- pkg_env$stab_obj
+                obj <- gc_stab_obj()
                 obj$nn_stability$n_neigh_k_corresp <- obj$nn_stability$n_neigh_k_corresp[input$sel_conn_comps]
 
                 temp_gplot_obj <- plot_n_neigh_k_correspondence(obj$nn_stability) +
@@ -431,7 +495,7 @@ server_graph_construction <- function(id, chosen_config) {
 
 
                 if (input$palette_plot_neigh_k == "col_4") {
-                    dis_colors <- pkg_env$discrete_colors[[as.character(length(input$sel_conn_comps))]]
+                    dis_colors <- get_discrete_colours(length(input$sel_conn_comps), env)
                     names(dis_colors) <- names(obj$nn_stability$n_neigh_k_corresp)
                     return(
                         temp_gplot_obj + ggplot2::scale_fill_manual(values = dis_colors)
@@ -445,7 +509,7 @@ server_graph_construction <- function(id, chosen_config) {
                 } else {
                     option <- "Greys"
                 }
-                
+
                 temp_gplot_obj + ggplot2::scale_fill_brewer(palette = option)
             })
             # 2 Plot Relationship between the number of neighbours and then number of clusters
@@ -482,55 +546,30 @@ server_graph_construction <- function(id, chosen_config) {
                 if (is.null(input$ecc_click)) {
                     return(cat("Click the plot to see more"))
                 }
-                col <- round(input$ecc_click$x)
-                obj <- pkg_env$stab_obj$nn_stability$n_neigh_k_corresp[input$sel_conn_comps]
-                obj <- reshape2::melt(obj)
-                n_neigh_vals <- sort.int(as.integer(unique(obj$L2)))
-                if (is.na(col) || col < 1L || col > length(n_neigh_vals)) {
+                obj <- gc_stab_obj()$nn_stability$n_neigh_k_corresp[input$sel_conn_comps]
+                hit <- resolve_nn_boxplot_click(input$ecc_click$x, obj)
+                if (is.null(hit)) {
                     return(cat("Click inside a boxplot column to see more"))
                 }
-                val <- n_neigh_vals[col]
-                configs <- unique(obj$L1)
-                if (input$ecc_click$x < 0.5) {
-                    selection <- sort(configs)[1]
-                } else {
-                    steps <- length(configs)
-                    input_steps <- (input$ecc_click$x - (0.5 + (col - 1))) * steps
-                    selected_config <- min(max(1L, ceiling(input_steps)), steps)
-                    selection <- sort(configs)[selected_config]
-                }
-                cat(paste0(selection, "\n", val, " NNs"))
+                cat(paste0(hit$selection, "\n", hit$val, " NNs"))
             })
             output$umap_ecc <- shiny::renderPlot({
                 if (is.null(input$ecc_click)) {
                     return(ggplot2::ggplot() +
                         ggplot2::theme_void())
                 }
-                # get click info for ecc
-                col <- round(input$ecc_click$x)
-                obj <- pkg_env$stab_obj$nn_stability$n_neigh_k_corresp[input$sel_conn_comps]
-                obj <- reshape2::melt(obj)
-                n_neigh_vals <- sort.int(as.integer(unique(obj$L2)))
-                if (is.na(col) || col < 1L || col > length(n_neigh_vals)) {
+                stab <- gc_stab_obj()
+                obj <- stab$nn_stability$n_neigh_k_corresp[input$sel_conn_comps]
+                hit <- resolve_nn_boxplot_click(input$ecc_click$x, obj)
+                if (is.null(hit)) {
                     return(ggplot2::ggplot() +
                         ggplot2::theme_void())
                 }
-                val <- n_neigh_vals[col]
-                configs <- unique(obj$L1)
-                if (input$ecc_click$x < 0.5) {
-                    selection <- sort(configs)[1]
-                } else {
-                    steps <- length(configs)
-                    input_steps <- (input$ecc_click$x - (0.5 + (col - 1))) * steps
-                    selected_config <- min(max(1L, ceiling(input_steps)), steps)
-                    selection <- sort(configs)[selected_config]
-                }
-                ecc <- pkg_env$stab_obj$nn_stability$n_neigh_ec_consistency[input$sel_conn_comps]
-                ecc <- ecc[[selection]][[as.character(val)]]
+                ecc <- stab$nn_stability$n_neigh_ec_consistency[[hit$selection]][[as.character(hit$val)]]
 
                 ggplot2::ggplot(
                     data.frame(
-                        pkg_env$stab_obj$umap
+                        stab$umap
                     ),
                     ggplot2::aes(
                         x = .data$X1,
@@ -555,7 +594,7 @@ server_graph_construction <- function(id, chosen_config) {
                 axis_size <- input$axis_size3
                 legend_size <- input$legend_size3
 
-                obj <- pkg_env$stab_obj
+                obj <- gc_stab_obj()
                 obj$nn_stability$n_neigh_ec_consistency <- obj$nn_stability$n_neigh_ec_consistency[input$sel_stab]
                 temp_gplot_obj <- plot_n_neigh_ecs(obj$nn_stability, boxplot_width = 0.8) +
                     ggplot2::theme(
@@ -567,7 +606,7 @@ server_graph_construction <- function(id, chosen_config) {
                     )
 
                 if (input$palette_neigh_stability == "col_4") {
-                    dis_colours <- pkg_env$discrete_colors[[as.character(length(input$sel_stab))]]
+                    dis_colours <- get_discrete_colours(length(input$sel_stab), env)
                     names(dis_colours) <- input$sel_stab
                     return(
                         temp_gplot_obj + ggplot2::scale_fill_manual(values = dis_colours)
@@ -594,10 +633,10 @@ server_graph_construction <- function(id, chosen_config) {
                     filename <- paste0(input$filename_neigh_stability, ".pdf")
                     return(filename)
                 } else if (input$filetype_neigh_stability == "PNG") {
-                    filename <- filename <- paste0(input$filename_neigh_stability, ".png")
+                    filename <- paste0(input$filename_neigh_stability, ".png")
                     return(filename)
                 } else {
-                    filename <- filename <- paste0(input$filename_neigh_stability, ".svg")
+                    filename <- paste0(input$filename_neigh_stability, ".svg")
                     return(filename)
                 }
             })
@@ -614,29 +653,28 @@ server_graph_construction <- function(id, chosen_config) {
                     )
                 }
             )
-            # Hover info
-            hoverdf <- pkg_env$stab_obj$nn_stability$n_neigh_ec_consistency
-            hoverdf <- reshape2::melt(hoverdf)
-            hoverdf$value <- round(hoverdf$value, digits = 2)
-
+            # Hover info (computed directly from pre-aggregated per-config summaries without melting cell-level ECC)
             output$hover_info_nnstab <- shiny::renderUI({
-                if (is.null(input$nn_stability_hover)) {
+                if (is.null(input$nn_stability_hover) || length(input$sel_stab) == 0L) {
                     shiny::HTML(paste(shiny::strong("Hover over the plot to see more")))
                 } else {
+                    idx <- ecc_hover_index()
+                    summaries <- idx$summaries[input$sel_stab]
+                    n_neigh_vals <- idx$n_neigh_vals
                     col <- round(input$nn_stability_hover$x)
-                    obj <- hoverdf[hoverdf$L1 %in% input$sel_stab, , drop = FALSE]
-                    val <- sort.int(as.integer(unique(obj$L2)))[col]
-                    configs <- unique(obj$L1)
+                    if (is.na(col) || col < 1L || col > length(n_neigh_vals)) {
+                        return(shiny::HTML(paste(shiny::strong("Hover over a boxplot column to see more"))))
+                    }
+                    val <- n_neigh_vals[col]
+                    val_key <- as.character(val)
 
                     out <- paste0(shiny::strong("Selected number of neighbours: "), val, "<br/>", "<br/>")
-                    for (config in configs) {
-                        filt_obj <- obj[obj$L1 == config, ]
-
-                        maxi <- max(filt_obj$value[filt_obj$L2 == val])
-                        mini <- min(filt_obj$value[filt_obj$L2 == val])
-                        iqr <- stats::IQR(filt_obj$value[filt_obj$L2 == val])
-
-                        tmp_out <- paste0(shiny::strong(config), "<br/>", "Max: ", maxi, "<br/>", "Min: ", mini, "<br/>", "IQR: ", iqr, "<br/>", "<br/>")
+                    for (config in names(summaries)) {
+                        st <- summaries[[config]][[val_key]]
+                        if (is.null(st)) {
+                            next
+                        }
+                        tmp_out <- paste0(shiny::strong(config), "<br/>", "Max: ", st[["max"]], "<br/>", "Min: ", st[["min"]], "<br/>", "IQR: ", st[["iqr"]], "<br/>", "<br/>")
                         out <- paste0(out, tmp_out)
                     }
                     shiny::HTML(paste(out, sep = ""))
@@ -647,55 +685,30 @@ server_graph_construction <- function(id, chosen_config) {
                 if (is.null(input$neigh_stability_click)) {
                     return(cat("Click the plot to see more"))
                 }
-                col <- round(input$neigh_stability_click$x)
-                obj <- pkg_env$stab_obj$nn_stability$n_neigh_ec_consistency[input$sel_stab]
-                obj <- reshape2::melt(obj)
-                n_neigh_vals <- sort.int(as.integer(unique(obj$L2)))
-                if (is.na(col) || col < 1L || col > length(n_neigh_vals)) {
+                obj <- gc_stab_obj()$nn_stability$n_neigh_ec_consistency[input$sel_stab]
+                hit <- resolve_nn_boxplot_click(input$neigh_stability_click$x, obj)
+                if (is.null(hit)) {
                     return(cat("Click inside a boxplot column to see more"))
                 }
-                val <- n_neigh_vals[col]
-                configs <- unique(obj$L1)
-                if (input$neigh_stability_click$x < 0.5) {
-                    selection <- sort(configs)[1]
-                } else {
-                    steps <- length(configs)
-                    input_steps <- (input$neigh_stability_click$x - (0.5 + (col - 1))) * steps
-                    selected_config <- min(max(1L, ceiling(input_steps)), steps)
-                    selection <- sort(configs)[selected_config]
-                }
-                cat(paste0(selection, "\n", val, " NNs"))
+                cat(paste0(hit$selection, "\n", hit$val, " NNs"))
             })
             output$neigh_umap_ecc <- shiny::renderPlot({
                 if (is.null(input$neigh_stability_click)) {
                     return(ggplot2::ggplot() +
                         ggplot2::theme_void())
                 }
-                # get click info for ecc
-                col <- round(input$neigh_stability_click$x)
-                obj <- pkg_env$stab_obj$nn_stability$n_neigh_ec_consistency[input$sel_stab]
-                obj <- reshape2::melt(obj)
-                n_neigh_vals <- sort.int(as.integer(unique(obj$L2)))
-                if (is.na(col) || col < 1L || col > length(n_neigh_vals)) {
+                stab <- gc_stab_obj()
+                obj <- stab$nn_stability$n_neigh_ec_consistency[input$sel_stab]
+                hit <- resolve_nn_boxplot_click(input$neigh_stability_click$x, obj)
+                if (is.null(hit)) {
                     return(ggplot2::ggplot() +
                         ggplot2::theme_void())
                 }
-                val <- n_neigh_vals[col]
-                configs <- unique(obj$L1)
-                if (input$neigh_stability_click$x < 0.5) {
-                    selection <- sort(configs)[1]
-                } else {
-                    steps <- length(configs)
-                    input_steps <- (input$neigh_stability_click$x - (0.5 + (col - 1))) * steps
-                    selected_config <- min(max(1L, ceiling(input_steps)), steps)
-                    selection <- sort(configs)[selected_config]
-                }
-                ecc <- pkg_env$stab_obj$nn_stability$n_neigh_ec_consistency[input$sel_stab]
-                ecc <- ecc[[selection]][[as.character(val)]]
+                ecc <- stab$nn_stability$n_neigh_ec_consistency[[hit$selection]][[as.character(hit$val)]]
 
                 ggplot2::ggplot(
                     data.frame(
-                        pkg_env$stab_obj$umap
+                        stab$umap
                     ),
                     ggplot2::aes(
                         x = .data$X1,

@@ -23,7 +23,8 @@ plot_clust_hierarchical(
 \code{assess_clustering_stability} method.}
 
 \item{clustering_method}{A string that specifies the clustering method.
-Should be one of the following: 'Louvain', 'Louvain.refined', 'SLM', 'Leiden'.
+Should be one of the following: 'Louvain', 'Louvain.refined', 'SLM', 'Leiden',
+'Leiden_matrix', 'Leidenbase', or 'Leiden_igraph'.
 If \code{NULL}, the first clustering method will be used. Defaults to \code{NULL}.}
 
 \item{k}{A vector of integers that specifies the number of clusters. If

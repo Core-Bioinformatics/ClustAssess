@@ -1410,6 +1410,15 @@ merge_partitions <- function(partition_list,
     # Missing labels are compared as 1.2.0 compared them; where it failed,
     # the comparison stops with a clear error. A single partition is returned
     # as it is, missing labels included.
+    orig_freqs <- vapply(partition_list, function(x) {
+        if (is.list(x) && "freq" %in% names(x)) as.numeric(x$freq) else 1
+    }, numeric(1))
+    if (any(!is.finite(orig_freqs)) || any(orig_freqs < 0) || any(orig_freqs != floor(orig_freqs))) {
+        stop("Partition frequencies in partition_list must be finite non-negative whole numbers.")
+    }
+    if (!is.finite(sum(orig_freqs)) || sum(orig_freqs) < 1) {
+        stop("Partition frequencies in partition_list must have a finite positive total.")
+    }
     if (length(partition_list) > 1L) {
         validate_clustering_element_names(lapply(partition_list, `[[`, "mb"))
     }
@@ -1421,6 +1430,12 @@ merge_partitions <- function(partition_list,
     } else {
         # otherwise merge the partitions using the `merge_partitions_ecs` function
         part_list <- merge_partitions_ecs(partition_list, ecs_thresh)
+    }
+
+    part_freqs <- vapply(part_list, function(x) as.numeric(x$freq), numeric(1))
+    if (any(!is.finite(part_freqs)) || any(part_freqs < 0) || any(part_freqs != floor(part_freqs)) ||
+        !is.finite(sum(part_freqs)) || sum(part_freqs) < 1) {
+        stop("Partition frequencies in partition_list must be finite non-negative whole numbers with a positive total.")
     }
 
     if (length(part_list) == 1) {
@@ -1634,9 +1649,9 @@ element_consistency <- function(clustering_list,
 #' * A numeric/character/factor vector of cluster labels for each element.
 #' * A samples x clusters matrix/Matrix::Matrix of nonzero membership values.
 #' * An hclust object.
-#' @param weights A numeric vector of weights for each clustering in
-#' `clustering_list`. If `NULL`, then all weights will be equal to 1. Defaults
-#' to `NULL`.
+#' @param weights A numeric vector of finite non-negative whole-number
+#' replication counts for each clustering in `clustering_list` (summing to at
+#' least 2). If `NULL`, all weights equal 1. Defaults to `NULL`.
 #' @param calculate_sim_matrix A logical value that indicates whether to
 #' calculate the similarity matrix or not along with the consistency score.
 #' Defaults to `FALSE`.
@@ -1673,8 +1688,15 @@ weighted_element_consistency <- function(clustering_list,
             any(!is.finite(weights)) || any(weights < 0)) {
             stop("weights must be a finite non-negative numeric vector of the same length as clustering_list.")
         }
+        if (any(weights != floor(weights))) {
+            stop("weights must be finite non-negative whole-number replication counts.")
+        }
         total_w <- sum(weights)
-        if (!is.finite(total_w) || total_w * (total_w - 1) / 2 <= 0) {
+        norm_check <- total_w * (total_w - 1) / 2
+        if (!is.finite(total_w) || !is.finite(norm_check)) {
+            stop("weights sum is too large for finite pair normalization.")
+        }
+        if (norm_check <= 0) {
             stop("weights must sum to a value greater than 1.")
         }
     }

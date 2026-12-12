@@ -181,14 +181,14 @@ test_that("clustering worker dependencies follow the selected algorithm", {
 
     for (algorithm in c(1, 4, 5, 6)) {
         requested_packages <- character()
-        assess_clustering_stability(
+        suppressWarnings(assess_clustering_stability(
             graph_adjacency_matrix = make_smoke_adjacency(),
             resolution = 0.5,
             seed_sequence = 1,
             clustering_algorithm = algorithm,
             clustering_arguments = list(),
             verbose = FALSE
-        )
+        ))
         expect_identical(
             "leiden" %in% requested_packages,
             algorithm %in% 4:5,

@@ -44,7 +44,17 @@ seurat_clustering <- function(object, resolution, seed, algorithm = 3, num_start
         return(as.integer(cluster_result[[colnames(cluster_result)[1]]]))
     }
 
+    require_optional_packages(
+        "leiden",
+        "Leiden clustering via the Python 'leiden' package (clustering_algorithm = 4 or 5)"
+    )
     if (algorithm == 5) {
+        if (isTRUE(getOption("ClustAssess.warn_alg5_per_call", FALSE))) {
+            warning(
+                "clustering_algorithm = 5 ('Leiden_matrix') densifies the full adjacency matrix and is deprecated; prefer clustering_algorithm = 7 ('Leiden_igraph') or 6 ('Leidenbase').",
+                call. = FALSE
+            )
+        }
         object <- methods::as(object = object, Class = "matrix")
     } else if (!(inherits(object, "igraph"))) {
         object <- Seurat::as.sparse(object)
@@ -53,7 +63,7 @@ seurat_clustering <- function(object, resolution, seed, algorithm = 3, num_start
             weighted = TRUE
         )
     }
-    
+
     cluster_result <- leiden::leiden(
         object = object,
         weights = NULL,
@@ -77,6 +87,10 @@ leiden_clustering <- function(g,
                               partition_type = "RBConfigurationVertexPartition",
                               edge_weights = igraph::E(g)$weight,
                               ...) {
+    require_optional_packages(
+        "leidenbase",
+        "Leiden clustering via 'leidenbase' (clustering_algorithm = 6)"
+    )
     best_mb <- NULL
     best_quality <- NULL
 
@@ -115,6 +129,181 @@ leiden_clustering <- function(g,
     return(best_mb)
 }
 
+# Symmetrized igraph representation for native C Leiden (algorithm 7).
+# Symmetric matrices preserve edge weights once; asymmetric matrices and
+# directed igraphs assign explicit unit weights where unweighted and collapse
+# opposing directed edges by summing weights so matrix and igraph inputs agree.
+igraph_leiden_graph <- function(object) {
+    if (inherits(object, "igraph")) {
+        g <- object
+        if (igraph::is_directed(g)) {
+            if (is.null(igraph::E(g)$weight)) {
+                igraph::E(g)$weight <- rep(1, igraph::ecount(g))
+            }
+            g <- igraph::as_undirected(g, mode = "collapse", edge.attr.comb = "sum")
+        }
+        return(list(graph = g, weights = igraph::E(g)$weight))
+    }
+
+    if (!inherits(object, "dgCMatrix")) {
+        object <- as_dgc_matrix(object)
+    }
+    object <- Matrix::drop0(object)
+    if (Matrix::isSymmetric(object)) {
+        g <- igraph::graph_from_adjacency_matrix(
+            adjmatrix = object,
+            mode = "undirected",
+            weighted = TRUE
+        )
+    } else {
+        g <- igraph::graph_from_adjacency_matrix(
+            adjmatrix = object,
+            mode = "directed",
+            weighted = TRUE
+        )
+        if (is.null(igraph::E(g)$weight)) {
+            igraph::E(g)$weight <- rep(1, igraph::ecount(g))
+        }
+        g <- igraph::as_undirected(g, mode = "collapse", edge.attr.comb = "sum")
+    }
+    list(graph = g, weights = igraph::E(g)$weight)
+}
+
+# Native C Leiden via igraph::cluster_leiden(). Defaults to the modularity
+# objective (matching Louvain/SLM/leidenbase RBConfiguration resolution scale)
+# and handles directed/asymmetric inputs consistently via igraph_leiden_graph().
+igraph_leiden_clustering <- function(g,
+                                     resolution,
+                                     seed,
+                                     initial_membership = NULL,
+                                     num_iter = 10,
+                                     num_starts = 1,
+                                     objective_function = "modularity",
+                                     beta = 0.01,
+                                     edge_weights = igraph::E(g)$weight,
+                                     verbose = NULL,
+                                     ...) {
+    if (!is.numeric(num_starts) || length(num_starts) != 1L || !is.finite(num_starts) ||
+        num_starts < 1 || num_starts != floor(num_starts)) {
+        stop("num_starts must be a single positive integer.", call. = FALSE)
+    }
+    if (!is.numeric(num_iter) || length(num_iter) != 1L || !is.finite(num_iter) ||
+        num_iter < 1 || num_iter != floor(num_iter)) {
+        stop("num_iter must be a single positive integer.", call. = FALSE)
+    }
+    num_starts <- as.integer(num_starts)
+    num_iter <- as.integer(num_iter)
+
+    if (igraph::is_directed(g)) {
+        if (is.null(igraph::E(g)$weight)) {
+            igraph::E(g)$weight <- rep(1, igraph::ecount(g))
+        }
+        g <- igraph::as_undirected(g, mode = "collapse", edge.attr.comb = "sum")
+        edge_weights <- igraph::E(g)$weight
+    }
+
+    extra_args <- list(...)
+    if ("n_iterations" %in% names(extra_args)) {
+        extra_iters <- extra_args$n_iterations
+        if (!is.numeric(extra_iters) || length(extra_iters) != 1L || !is.finite(extra_iters) ||
+            extra_iters < 1 || extra_iters != floor(extra_iters)) {
+            stop("n_iterations must be a single positive integer.", call. = FALSE)
+        }
+        num_iter <- as.integer(extra_iters)
+        extra_args$n_iterations <- NULL
+    }
+    if ("weights" %in% names(extra_args)) {
+        w_override <- extra_args$weights
+        if (!is.null(w_override) && !(length(w_override) == 1L && is.na(w_override))) {
+            if (!is.numeric(w_override) || length(w_override) != igraph::ecount(g) ||
+                any(!is.finite(w_override)) || any(w_override < 0)) {
+                stop("weights must be NULL, NA, or a finite non-negative numeric vector matching the edge count.", call. = FALSE)
+            }
+        }
+        edge_weights <- w_override
+        extra_args$weights <- NULL
+    }
+    if ("partition_type" %in% names(extra_args)) {
+        pt <- as.character(extra_args$partition_type)
+        if (length(pt) == 1L && grepl("CPM", pt, ignore.case = TRUE) && !identical(objective_function, "CPM")) {
+            stop(
+                "partition_type specifies a CPM partition, which conflicts with igraph Leiden objective_function != 'CPM'.",
+                call. = FALSE
+            )
+        }
+        extra_args$partition_type <- NULL
+    }
+    valid_formals <- setdiff(
+        names(formals(igraph::cluster_leiden)),
+        c("graph", "objective_function", "weights", "resolution", "resolution_parameter", "beta", "initial_membership", "n_iterations", "...")
+    )
+    extra_names <- names(extra_args)
+    if (length(extra_names) > 0L) {
+        unknown_extra <- setdiff(extra_names, valid_formals)
+        if (length(unknown_extra) > 0L) {
+            stop(
+                sprintf("Unknown or unsupported argument(s) for clustering_algorithm = 7 ('Leiden_igraph'): %s.", paste(unknown_extra, collapse = ", ")),
+                call. = FALSE
+            )
+        }
+        extra_args <- extra_args[intersect(extra_names, valid_formals)]
+    }
+
+    had_seed <- exists(".Random.seed", envir = globalenv(), inherits = FALSE)
+    if (had_seed) {
+        old_seed <- get(".Random.seed", envir = globalenv(), inherits = FALSE)
+    }
+    on.exit({
+        if (had_seed) {
+            assign(".Random.seed", old_seed, envir = globalenv())
+        } else if (exists(".Random.seed", envir = globalenv(), inherits = FALSE)) {
+            rm(".Random.seed", envir = globalenv())
+        }
+    }, add = TRUE)
+
+    if (num_starts > 1L) {
+        set.seed(seed)
+        start_seeds <- sample.int(.Machine$integer.max, num_starts)
+    } else {
+        start_seeds <- seed
+    }
+
+    res_arg <- if ("resolution" %in% names(formals(igraph::cluster_leiden))) {
+        "resolution"
+    } else {
+        "resolution_parameter"
+    }
+
+    best_mb <- NULL
+    best_quality <- NULL
+    for (i in seq_len(num_starts)) {
+        set.seed(start_seeds[[i]])
+        call_args <- c(
+            list(
+                graph = g,
+                objective_function = objective_function,
+                weights = edge_weights,
+                beta = beta,
+                initial_membership = initial_membership,
+                n_iterations = num_iter
+            ),
+            stats::setNames(list(resolution), res_arg),
+            extra_args
+        )
+        cluster_result <- do.call(igraph::cluster_leiden, call_args)
+        qual <- cluster_result$quality
+        if (is.null(qual) || !is.finite(qual)) {
+            qual <- -Inf
+        }
+        if (is.null(best_quality) || qual > best_quality) {
+            best_quality <- qual
+            best_mb <- as.integer(igraph::membership(cluster_result))
+        }
+    }
+
+    return(best_mb)
+}
+
 clustering_functions <- function(object,
                                  resolution,
                                  seed,
@@ -133,6 +322,21 @@ clustering_functions <- function(object,
             num_iter = num_iters,
             ...
         ))
+    }
+
+    if (algorithm == 7) {
+        graph <- igraph_leiden_graph(object)
+        return(
+            igraph_leiden_clustering(
+                g = graph$graph,
+                resolution = resolution,
+                seed = seed,
+                num_iter = num_iters,
+                num_starts = num_starts,
+                edge_weights = graph$weights,
+                ...
+            )
+        )
     }
 
     graph <- leiden_graph(object)
@@ -181,16 +385,19 @@ leiden_graph <- function(object) {
 # build its igraph and read its weights once. The matrix is compared with a
 # copy of its data, because shared memory can change in place. An igraph is
 # used as it is.
-remembering_leiden_graph <- function() {
+remembering_leiden_graph <- function(leiden_graph_fn = leiden_graph,
+                                     unshared_copy_fn = unshared_copy) {
+    force(leiden_graph_fn)
+    force(unshared_copy_fn)
     last_copy <- NULL
     last_graph <- NULL
     function(object) {
         if (inherits(object, "igraph")) {
-            return(leiden_graph(object))
+            return(leiden_graph_fn(object))
         }
         if (is.null(last_graph) || !identical(object, last_copy)) {
-            last_graph <<- leiden_graph(object)
-            last_copy <<- unshared_copy(object)
+            last_graph <<- leiden_graph_fn(object)
+            last_copy <<- unshared_copy_fn(object)
         }
         last_graph
     }
@@ -215,9 +422,25 @@ unshared_copy <- function(object) {
 prepare_clustering_functions_for_workers <- function() {
     worker_clustering_functions <- clustering_functions
     worker_env <- new.env(parent = environment(clustering_functions))
-    worker_env$seurat_clustering <- seurat_clustering
-    worker_env$leiden_clustering <- leiden_clustering
-    worker_env$leiden_graph <- remembering_leiden_graph()
+
+    worker_leiden_graph <- leiden_graph
+    environment(worker_leiden_graph) <- worker_env
+    worker_igraph_leiden_graph <- igraph_leiden_graph
+    environment(worker_igraph_leiden_graph) <- worker_env
+    worker_seurat_clustering <- seurat_clustering
+    environment(worker_seurat_clustering) <- worker_env
+    worker_leiden_clustering <- leiden_clustering
+    environment(worker_leiden_clustering) <- worker_env
+    worker_igraph_leiden_clustering <- igraph_leiden_clustering
+    environment(worker_igraph_leiden_clustering) <- worker_env
+
+    worker_env$as_dgc_matrix <- as_dgc_matrix
+    worker_env$require_optional_packages <- require_optional_packages
+    worker_env$seurat_clustering <- worker_seurat_clustering
+    worker_env$leiden_clustering <- worker_leiden_clustering
+    worker_env$igraph_leiden_clustering <- worker_igraph_leiden_clustering
+    worker_env$leiden_graph <- remembering_leiden_graph(worker_leiden_graph, unshared_copy)
+    worker_env$igraph_leiden_graph <- remembering_leiden_graph(worker_igraph_leiden_graph, unshared_copy)
     environment(worker_clustering_functions) <- worker_env
     worker_clustering_functions
 }
@@ -299,8 +522,9 @@ rank_configs <- function(ecc_list, rank_by = "top_qt_max", return_type = "order"
 #' @param algorithms_clustering_assessment An index indicating which community
 #' detection algorithm will be used for the clustering step: Louvain (1),
 #' Louvain refined (2), SLM (3), Leiden with the `leiden` package (4, or 5 for
-#' a dense matrix) or Leiden with the `leidenbase` package (6). More details
-#' can be found in the Seurat's `FindClusters` function.
+#' a dense matrix, deprecated), Leiden with the `leidenbase` package (6), or
+#' native C Leiden with `igraph::cluster_leiden()` (7). More details can be
+#' found in Seurat's `FindClusters` function.
 #' @param clustering_arguments A list containing the arguments that will be passed to the
 #' community detection algorithm, such as the number of iterations and the number of starts.
 #' Refer to the Seurat's `FindClusters` function for more details.
@@ -450,7 +674,21 @@ automatic_stability_assessment <- function(expression_matrix,
         stop("return_nn_idx parameter should be a single boolean value")
     }
 
-    file_already_exists <- ifelse(is.null(temp_file), TRUE, file.exists(temp_file))
+    is_partial_checkpoint <- function(path) {
+        existing_tmp <- tryCatch(readRDS(path), error = function(e) NULL)
+        isTRUE(attr(existing_tmp, "clustassess_partial"))
+    }
+    can_write_temp <- isTRUE(save_temp) && !is.null(temp_file)
+    if (can_write_temp && file.exists(temp_file) && !is_partial_checkpoint(temp_file)) {
+        can_write_temp <- FALSE
+    }
+    write_checkpoint <- function(obj, partial = TRUE) {
+        if (!can_write_temp) {
+            return(invisible(NULL))
+        }
+        attr(obj, "clustassess_partial") <- if (partial) TRUE else NULL
+        save_rds_atomic(obj, temp_file)
+    }
     cell_names <- colnames(expression_matrix)
     if (is.null(cell_names)) {
         cell_names <- paste0("cell_", seq_len(ncol(expression_matrix)))
@@ -514,15 +752,11 @@ automatic_stability_assessment <- function(expression_matrix,
             feature_stability_object$pca_list[[set_name]] <- temp_object$pca_list[[1]]
         }
 
-        if (!file_already_exists && save_temp) {
-            saveRDS(feature_stability_object, temp_file)
-        }
+        write_checkpoint(feature_stability_object, partial = TRUE)
     }
 
     feature_configs <- list(feature_stability = feature_stability_object)
-    if (!file_already_exists && save_temp) {
-        saveRDS(feature_configs, temp_file)
-    }
+    write_checkpoint(feature_configs, partial = TRUE)
 
     if (verbose) {
         print(glue::glue("[{Sys.time()}] Choosing the top {n_top_configs}"))
@@ -580,7 +814,11 @@ automatic_stability_assessment <- function(expression_matrix,
             if (is.null(feature_stability_object$pca_list[[set_name]][[as.character(n_steps)]])) {
                 feature_matrix <- expression_matrix[current_features, , drop = FALSE]
                 feature_matrix <- if (inherits(feature_matrix, "dgCMatrix")) Matrix::t(feature_matrix) else t(feature_matrix)
-                pca_emb <- matrix_processing(feature_matrix)
+                pca_emb <- align_embedding_to_cells(
+                    matrix_processing(feature_matrix),
+                    cell_names,
+                    label = "matrix_processing() output"
+                )
             } else {
                 pca_emb <- feature_stability_object$pca_list[[set_name]][[as.character(n_steps)]]
             }
@@ -628,21 +866,22 @@ automatic_stability_assessment <- function(expression_matrix,
                     pb$tick(0, tokens = list(featurename = set_name, featuresize = n_steps))
                 }
 
+                # When UMAP NN stability is enabled, UMAP connected components
+                # are fused into the UMAP NN stability pass below to avoid
+                # running the identical uwot::umap + RANN::nn2 ensemble twice.
                 feature_configs[[set_name]][[n_steps]][["nn_conn_comps"]] <- get_nn_conn_comps(
                     embedding = feature_configs[[set_name]][[n_steps]]$pca,
                     n_neigh_sequence = n_neigh_sequence,
                     n_repetitions = n_repetitions,
                     seed_sequence = seed_sequence,
-                    include_umap = include_umap_nn_assessment,
+                    include_umap = FALSE,
                     umap_arguments = umap_arguments
                 )
                 if (verbose) {
                     pb$tick(tokens = list(featurename = set_name, featuresize = n_steps))
                 }
 
-                if (!file_already_exists && save_temp) {
-                    saveRDS(feature_configs, temp_file)
-                }
+                write_checkpoint(feature_configs, partial = TRUE)
             }
         }
 
@@ -678,19 +917,30 @@ automatic_stability_assessment <- function(expression_matrix,
                 )
 
                 if (include_umap_nn_assessment) {
-                    umap_stability <- assess_nn_stability(
-                        embedding = feature_configs[[set_name]][[n_steps]]$pca,
-                        n_neigh_sequence = n_neigh_sequence,
-                        n_repetitions = n_repetitions,
-                        seed_sequence = seed_sequence,
-                        graph_reduction_type = "UMAP",
-                        ecs_thresh = ecs_threshold,
-                        prune_value = prune_value,
-                        clustering_algorithm = algorithm_graph_construct,
-                        clustering_arguments = clustering_arguments,
-                        umap_arguments = umap_arguments,
-                        return_partition_seeds = TRUE
-                    )
+                    captured_umap_cc <- NULL
+                    umap_stability <- with_umap_conn_comps_capture({
+                        res_umap <- assess_nn_stability(
+                            embedding = feature_configs[[set_name]][[n_steps]]$pca,
+                            n_neigh_sequence = n_neigh_sequence,
+                            n_repetitions = n_repetitions,
+                            seed_sequence = seed_sequence,
+                            graph_reduction_type = "UMAP",
+                            ecs_thresh = ecs_threshold,
+                            prune_value = prune_value,
+                            clustering_algorithm = algorithm_graph_construct,
+                            clustering_arguments = clustering_arguments,
+                            umap_arguments = umap_arguments,
+                            return_partition_seeds = TRUE
+                        )
+                        captured_umap_cc <- .umap_conn_comps_cache$last
+                        res_umap
+                    })
+                    if (!is.null(captured_umap_cc)) {
+                        feature_configs[[set_name]][[n_steps]]$nn_conn_comps <- c(
+                            feature_configs[[set_name]][[n_steps]]$nn_conn_comps,
+                            captured_umap_cc
+                        )
+                    }
                     # Only these summaries share ownership across representations.
                     # PCA's nn_idx remains a matrix until the winning graph is known.
                     for (field in c("n_neigh_k_corresp", "n_neigh_ec_consistency", "n_different_partitions")) {
@@ -707,9 +957,7 @@ automatic_stability_assessment <- function(expression_matrix,
                     pb$tick(tokens = list(featurename = set_name, featuresize = n_steps))
                 }
 
-                if (!file_already_exists && save_temp) {
-                    saveRDS(feature_configs, temp_file)
-                }
+                write_checkpoint(feature_configs, partial = TRUE)
             }
         }
     })
@@ -802,9 +1050,7 @@ automatic_stability_assessment <- function(expression_matrix,
             feature_configs[[set_name]][[n_steps]]$stable_config[["n_neighbours"]] <- as.numeric(best_nn)
             feature_configs[[set_name]][[n_steps]]$stable_config[["prune_param"]] <- highest_prune_param
 
-            if (!file_already_exists && save_temp) {
-                saveRDS(feature_configs, temp_file)
-            }
+            write_checkpoint(feature_configs, partial = TRUE)
         }
     }
 
@@ -830,19 +1076,13 @@ automatic_stability_assessment <- function(expression_matrix,
                 verbose = verbose
             )
 
-            if (!file_already_exists && save_temp) {
-                saveRDS(feature_configs, temp_file)
-            }
+            write_checkpoint(feature_configs, partial = TRUE)
         }
     }
 
-
-    if (!file_already_exists && save_temp) {
-        saveRDS(feature_configs, temp_file)
-    }
-
-    # NOTE add this class to uniquely identify the object
+    # NOTE add this class to uniquely identify the object before final save
     class(feature_configs) <- c(class(feature_configs), "ClustAssess")
+    write_checkpoint(feature_configs, partial = FALSE)
     return(feature_configs)
 }
 

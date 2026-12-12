@@ -1,23 +1,102 @@
-# TODO check https://stackoverflow.com/questions/41954302/where-to-create-package-environment-variables   and   https://github.com/tidyverse/dplyr/blob/bbcfe99e29fe737d456b0d7adc33d3c445a32d9d/R/zzz.r   and  https://adv-r.hadley.nz/environments.html   http://adv-r.had.co.nz/Environments.html
-pkg_env <- .GlobalEnv # new.env(parent = baseenv())
+# Package-private fallback environment used only outside an active Shiny session.
+# Inside Shiny, state is isolated per user session via `session$rootScope()$userData$clustassess_env`.
+pkg_env <- new.env(parent = emptyenv())
 filetypes <- list(
-    "PDF" = pdf,
+    "PDF" = grDevices::pdf,
     "PNG" = function(filename, width, height) {
-        ragg::agg_png(filename, width, height, units = "in", res = 300)
+        if (requireNamespace("ragg", quietly = TRUE)) {
+            ragg::agg_png(filename, width, height, units = "in", res = 300)
+        } else {
+            grDevices::png(filename, width = width, height = height, units = "in", res = 300)
+        }
     },
     "JPEG" = function(filename, width, height) {
-        ragg::agg_jpeg(filename, width, height, units = "in", res = 300)
+        if (requireNamespace("ragg", quietly = TRUE)) {
+            ragg::agg_jpeg(filename, width, height, units = "in", res = 300)
+        } else {
+            grDevices::jpeg(filename, width = width, height = height, units = "in", res = 300)
+        }
     },
-    "SVG" = svg
+    "SVG" = grDevices::svg
 )
 
-
-add_env_variable <- function(variable_name, value) {
-    assign(variable_name, value, envir = pkg_env)
+get_session_env <- function(session = NULL) {
+    if (is.null(session) && requireNamespace("shiny", quietly = TRUE)) {
+        session <- shiny::getDefaultReactiveDomain()
+    }
+    if (!is.null(session)) {
+        root <- if (is.function(session$rootScope)) session$rootScope() else session
+        if (!is.null(root) && is.environment(root$userData)) {
+            env <- root$userData$clustassess_env
+            if (!is.environment(env)) {
+                env <- new.env(parent = emptyenv())
+                root$userData$clustassess_env <- env
+            }
+            return(env)
+        }
+    }
+    pkg_env
 }
 
-get_env_var <- function(variable_name) {
-    return(get(variable_name, envir = pkg_env))
+eval_reactive_input <- function(x) {
+    while (is.function(x)) {
+        x <- x()
+    }
+    x
+}
+
+add_env_variable <- function(variable_name, value, session = NULL) {
+    assign(variable_name, value, envir = get_session_env(session))
+}
+
+get_discrete_colours <- function(n, env = get_session_env()) {
+    n <- as.integer(n)
+    if (is.na(n) || n < 1L) {
+        return(character(0))
+    }
+    key <- as.character(n)
+    if (is.null(env$discrete_colors)) {
+        env$discrete_colors <- list()
+    }
+    cols <- env$discrete_colors[[key]]
+    if (is.null(cols) || length(cols) < n) {
+        cols <- generate_colours(n, list(h = c(0, 360), s = c(0.1, 0.5), l = c(0.6, 0.85)))
+        if (is.null(cols)) {
+            cols <- grDevices::hcl.colors(n, palette = "Dark 3")
+        }
+        env$discrete_colors[[key]] <- cols
+    }
+    cols[seq_len(n)]
+}
+
+with_plot_device <- function(device_fun, file, width, height, expr) {
+    device_fun(file, width = width, height = height)
+    device_id <- grDevices::dev.cur()
+    on.exit({
+        if (device_id %in% grDevices::dev.list()) {
+            grDevices::dev.off(device_id)
+        }
+    }, add = TRUE)
+    force(expr)
+}
+
+rasterise_plot <- function(plot_obj, dpi = 300) {
+    require_optional_packages("ggrastr", "Plot rasterization")
+    ggrastr::rasterise(plot_obj, dpi = dpi)
+}
+
+compute_geometric_median <- function(emb) {
+    if (is.null(nrow(emb)) || nrow(emb) <= 1L) {
+        return(as.numeric(emb))
+    }
+    if (requireNamespace("Gmedian", quietly = TRUE)) {
+        return(as.numeric(Gmedian::Gmedian(emb)))
+    }
+    apply(emb, 2, stats::median, na.rm = TRUE)
+}
+
+get_env_var <- function(variable_name, session = NULL) {
+    return(get(variable_name, envir = get_session_env(session)))
 }
 
 # The text size of a legend drawn in a row under a plot. `legend_height` gives
@@ -212,7 +291,8 @@ grouped_boxplot_dataframe <- function(dataframe,
                                       axis_size = 1) {
     unique_groups <- unique(dataframe[, x_column])
     n_groups <- length(unique_groups)
-    groups_colours <- pkg_env$discrete_colors[[as.character(n_groups)]]
+    env <- get_session_env()
+    groups_colours <- get_discrete_colours(n_groups, env)
 
     if (is.null(xlabel)) {
         xlabel <- x_column
@@ -265,7 +345,8 @@ grouped_boxplot_list <- function(groups_list,
     n_boxplots <- length(groups_values)
 
     groups_values <- match(groups_values, unique_groups_values)
-    groups_colours <- pkg_env$discrete_colors[[as.character(n_groups)]]
+    env <- get_session_env()
+    groups_colours <- get_discrete_colours(n_groups, env)
     at_values <- rep(0, length(groups_values))
     text_coords <- rep(0, length(unique_x_values))
     abline_coords <- rep(0, length(unique_x_values) - 1)
@@ -600,7 +681,13 @@ color_ggplot <- function(embedding,
             colors = colour_values,
             limits = continuous_scale_limits,
             breaks = continuous_breaks,
-            oob = scales::squish
+            oob = if (requireNamespace("scales", quietly = TRUE)) {
+                scales::squish
+            } else {
+                function(x, range = c(0, 1), only.finite = TRUE) {
+                    pmin(pmax(x, range[1]), range[2])
+                }
+            }
         )
     }
 
@@ -615,31 +702,34 @@ color_ggplot <- function(embedding,
         unique_values <- levels(droplevels(color_info))
     }
 
-    medians_values <- t(sapply(
+    emb_mat <- as.matrix(embedding[, 1:2, drop = FALSE])
+    storage.mode(emb_mat) <- "double"
+    medians_values <- t(vapply(
         seq_along(unique_values),
         function(i) {
             mask <- which(color_info == unique_values[i])
-            emb <- embedding[mask, ]
-            if (is.null(nrow(emb)) || nrow(emb) == 1) {
-                return(emb)
-            }
-
-            gm_res <- Gmedian::Gmedian(emb)
-            gm_res
-        }
+            compute_geometric_median(emb_mat[mask, , drop = FALSE])
+        },
+        numeric(2)
     ))
-    medians_values <- data.frame(medians_values)
+    medians_values <- as.data.frame(medians_values, stringsAsFactors = FALSE)
     colnames(medians_values) <- c("median_x", "median_y")
     medians_values$labels <- unique_values
 
-    ggplot_obj + ggrepel::geom_text_repel(
+    if (requireNamespace("ggrepel", quietly = TRUE)) {
+        return(ggplot_obj + ggrepel::geom_text_repel(
+            data = medians_values,
+            ggplot2::aes(x = .data$median_x, y = .data$median_y, label = .data$labels),
+            size = text_size,
+            color = "white",
+            bg.color = "black",
+            bg.r = 0.15
+        ))
+    }
+    ggplot_obj + ggplot2::geom_text(
         data = medians_values,
         ggplot2::aes(x = .data$median_x, y = .data$median_y, label = .data$labels),
-        size = text_size,
-        color = "white",
-        bg.color = "black",
-        bg.r = 0.15,
-        labels.padding = 0.15
+        size = text_size
     )
 }
 
@@ -657,25 +747,26 @@ metadata_plot <- function(embedding,
                           display_legend = FALSE,
                           predicted_height = NULL,
                           labels = FALSE) {
+    env <- get_session_env()
     if (is.null(groups_highlight)) {
         metadata_mask <- rep(TRUE, nrow(embedding))
-        color_info <- pkg_env$metadata[[metadata_name]]
+        color_info <- env$metadata[[metadata_name]]
     } else {
-        ordering <- match(pkg_env$metadata[[metadata_name]], groups_highlight)
+        ordering <- match(env$metadata[[metadata_name]], groups_highlight)
         embedding <- embedding[order(ordering), ]
-        color_info <- pkg_env$metadata[[metadata_name]][order(ordering)]
+        color_info <- env$metadata[[metadata_name]][order(ordering)]
 
         metadata_mask <- color_info %in% groups_highlight
     }
 
-    mtd_unique <- pkg_env$metadata_unique[[metadata_name]]
+    mtd_unique <- env$metadata_unique[[metadata_name]]
 
 
 
     color_plot2(
         embedding = embedding,
         color_info = color_info,
-        color_values = pkg_env$discrete_colors[[as.character(length(mtd_unique))]],
+        color_values = if (!is.null(mtd_unique)) get_discrete_colours(length(mtd_unique), env) else NULL,
         unique_values = mtd_unique,
         plt_height = plt_height,
         plt_width = plt_width,
@@ -784,9 +875,13 @@ only_legend_metadata_plot <- function(metadata_name,
                                       groups = NULL,
                                       text_size = 1,
                                       plt_width) {
-    unique_values <- pkg_env$metadata_unique[[metadata_name]]
-    color_values <- pkg_env$discrete_colors[[metadata_name]]
-    color_info <- pkg_env$metadata[, metadata_name]
+    env <- get_session_env()
+    unique_values <- env$metadata_unique[[metadata_name]]
+    color_values <- env$discrete_colors[[metadata_name]]
+    if (is.null(color_values) && !is.null(unique_values)) {
+        color_values <- get_discrete_colours(length(unique_values), env)
+    }
+    color_info <- env$metadata[, metadata_name]
 
     if (!is.null(unique_values) && !is.null(groups)) {
         color_values <- color_values[which(unique_values %in% groups)]
@@ -879,7 +974,7 @@ color_plot2 <- function(embedding,
     )
 
     if (is_logical) {
-        color_info <- as.character(color_info)
+        color_info <- factor(as.character(color_info), levels = c("FALSE", "TRUE"))
     }
 
     if (is.null(color_values)) {
@@ -1066,11 +1161,7 @@ color_plot2 <- function(embedding,
             mask <- which(color_info == unique_val)
             emb <- embedding[mask, ]
 
-            if (is.null(nrow(emb)) || nrow(emb) == 1) {
-                geometric_median <- emb
-            } else {
-                geometric_median <- Gmedian::Gmedian(embedding[mask, ])
-            }
+            geometric_median <- compute_geometric_median(emb)
 
             shadowtext(
                 geometric_median[1], #+ text_width * 0.6,
@@ -1157,7 +1248,7 @@ color_plot <- function(embedding,
 
         if (labels) {
             for (unique_val in unique_values) {
-                geometric_median <- Gmedian::Gmedian(embedding[color_info == unique_val, ])
+                geometric_median <- compute_geometric_median(embedding[color_info == unique_val, , drop = FALSE])
 
                 text_width <- graphics::strwidth(unique_val, cex = text_size)
                 graphics::rect(
@@ -1252,7 +1343,8 @@ voting_scheme_ggplot <- function(embedding,
 
 metadata_ggplot <- function(embedding,
                             metadata_name) {
-    metadata_value <- pkg_env$metadata[, metadata_name]
+    env <- get_session_env()
+    metadata_value <- env$metadata[, metadata_name]
     if (is.factor(metadata_value)) {
         return(color_ggplot(embedding, metadata_value) +
             ggplot2::guides(color = ggplot2::guide_legend(title = metadata_name)))
@@ -1316,8 +1408,9 @@ identify_cluster_markers <- function(
         fc.name = ifelse(mean_function_name == "rowMeans", "avg_diff", "avg_log2FC")
     )
 
+    env <- get_session_env()
     markers_result <- Seurat::FindMarkers(
-        object = pkg_env$expression_matrix,
+        object = env$expression_matrix,
         slot = "data",
         cells.1 = cells1_name,
         cells.2 = cells2_name,
@@ -1335,11 +1428,12 @@ create_seurat_object <- function(
     nclusters,
     ndims,
     calculate_dim_reduction = TRUE) {
+    env <- get_session_env()
     nfeatures <- as.character(length(features))
 
     so <- SeuratObject::CreateSeuratObject(
-        counts = pkg_env$expression_matrix,
-        meta.data = pkg_env$metadata
+        counts = env$expression_matrix,
+        meta.data = env$metadata
     )
 
     so <- Seurat::NormalizeData(so, verbose = FALSE)
@@ -1351,8 +1445,8 @@ create_seurat_object <- function(
     }
 
     for (nclust in nclusters) {
-        so[[glue::glue("stable_{nclust}_clusters")]] <- pkg_env$stab_obj[[feature_type]][[nfeatures]]$clustering_importance$split_by_k[[clustering_algorithm]][[nclust]]$partitions[[1]]$mb
-        so[[glue::glue("stable_{nclust}_ecc")]] <- pkg_env$stab_obj[[feature_type]][[nfeatures]]$clustering_importance$split_by_k[[clustering_algorithm]][[nclust]]$ecc
+        so[[glue::glue("stable_{nclust}_clusters")]] <- env$stab_obj[[feature_type]][[nfeatures]]$clustering_importance$split_by_k[[clustering_algorithm]][[nclust]]$partitions[[1]]$mb
+        so[[glue::glue("stable_{nclust}_ecc")]] <- env$stab_obj[[feature_type]][[nfeatures]]$clustering_importance$split_by_k[[clustering_algorithm]][[nclust]]$ecc
     }
 
     Seurat::Idents(so) <- glue::glue("stable_{nclusters[1]}_clusters")
@@ -1361,8 +1455,9 @@ create_seurat_object <- function(
 }
 
 render_plot_by_height <- function(id, session) {
+    env <- get_session_env(session)
     session$output[[paste0(id, "_generator")]] <- shiny::renderUI({
-        used_height <- floor(min(pkg_env$height_ratio * pkg_env$dimension()[2], pkg_env$dimension()[1] / 2))
+        used_height <- floor(min(env$height_ratio * env$dimension()[2], env$dimension()[1] / 2))
         shiny::plotOutput(
             outputId = session$ns(id),
             height = paste0(used_height, "px")
@@ -1479,6 +1574,7 @@ calculate_markers_shiny <- function(cells1,
         df
     }
 
+    require_optional_packages("rhdf5", "calculate_markers_shiny()")
     average_expressions <- rhdf5::h5read(expression_h5_path, "average_expression")
     nfiltered_genes <- sum(average_expressions >= average_expression_threshold)
     if (nfiltered_genes == 0L) {
@@ -1671,14 +1767,18 @@ calculate_markers <- function(expression_matrix,
         return(log(x = (rowSums_function(x = expm1(x = x)) + pseudocount_use) / NCOL(x), base = base))
     }
 
+    orig_feature_ids <- rownames(expression_matrix)
     if (is.null(feature_names)) {
-        if (is.null(rownames(expression_matrix))) {
-            rownames(expression_matrix) <- paste0("gene_", seq_len(nrow(expression_matrix)))
+        if (is.null(orig_feature_ids)) {
+            orig_feature_ids <- paste0("gene_", seq_len(nrow(expression_matrix)))
+            rownames(expression_matrix) <- orig_feature_ids
         }
-
-        feature_names <- rownames(expression_matrix)
+        feature_names <- orig_feature_ids
     } else {
-        rownames(expression_matrix) <- feature_names
+        if (length(feature_names) != nrow(expression_matrix)) {
+            stop("feature_names must have length equal to nrow(expression_matrix).")
+        }
+        feature_names <- as.character(feature_names)
     }
 
     if (is.character(cells1)) {
@@ -1720,13 +1820,20 @@ calculate_markers <- function(expression_matrix,
             stop("rank_matrix must be a matrix with the same dimensions as expression_matrix.")
         }
         if (!is.null(rownames(rank_matrix))) {
-            row_map <- match(feature_names, rownames(rank_matrix))
+            match_ids <- if (!is.null(orig_feature_ids)) orig_feature_ids else feature_names
+            if (anyDuplicated(match_ids) || anyDuplicated(rownames(rank_matrix))) {
+                stop("Feature identifiers must be unique when aligning a named rank_matrix.")
+            }
+            row_map <- match(match_ids, rownames(rank_matrix))
             if (anyNA(row_map)) {
                 stop("rank_matrix rownames do not match expression_matrix features.")
             }
             rank_matrix <- rank_matrix[row_map, , drop = FALSE]
         }
         if (!is.null(colnames(rank_matrix)) && !is.null(colnames(expression_matrix))) {
+            if (anyDuplicated(colnames(expression_matrix)) || anyDuplicated(colnames(rank_matrix))) {
+                stop("Cell identifiers must be unique when aligning a named rank_matrix.")
+            }
             col_map <- match(colnames(expression_matrix), colnames(rank_matrix))
             if (anyNA(col_map)) {
                 stop("rank_matrix colnames do not match expression_matrix cells.")
@@ -1734,6 +1841,7 @@ calculate_markers <- function(expression_matrix,
             rank_matrix <- rank_matrix[, col_map, drop = FALSE]
         }
     }
+    rownames(expression_matrix) <- feature_names
 
     indices <- c(cells1, cells2)
     n <- length(feature_names)
@@ -1837,8 +1945,15 @@ calculate_markers <- function(expression_matrix,
         rank_matrix <- matrixStats::rowRanks(dense_expr, ties.method = "min")
     } else {
         rank_matrix <- rank_matrix[mask, indices, drop = FALSE]
+        if (any(!is.finite(rank_matrix))) {
+            stop("rank_matrix must contain only finite values.")
+        }
         if (!is.integer(rank_matrix)) {
-            storage.mode(rank_matrix) <- "integer"
+            if (any(rank_matrix != floor(rank_matrix))) {
+                rank_matrix <- matrixStats::rowRanks(rank_matrix, ties.method = "min")
+            } else {
+                storage.mode(rank_matrix) <- "integer"
+            }
         }
     }
 
@@ -2027,9 +2142,10 @@ jaccard_index <- function(a, b) {
     }
 }
 
-update_gears_width <- function() {
+update_gears_width <- function(session = NULL) {
+    env <- get_session_env(session)
     shiny::observe({
-        win_dims <- pkg_env$dimension()
+        win_dims <- env$dimension()
         shiny::req(win_dims)
 
         shinyjs::runjs(paste0(

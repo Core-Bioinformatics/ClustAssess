@@ -44,9 +44,10 @@
 #' -1, the highest pruning value will be calculated automatically and used.
 #' @param clustering_algorithm An index indicating which community detection
 #' algorithm will be used: Louvain (1), Louvain refined (2), SLM (3),
-#' Leiden with the `leiden` package (4, or 5 for a dense matrix) or Leiden
-#' with the `leidenbase` package (6). More details can be found in the
-#' Seurat's `FindClusters` function.
+#' Leiden with the `leiden` package (4, or 5 for a dense matrix, deprecated),
+#' Leiden with the `leidenbase` package (6), or native C Leiden with
+#' `igraph::cluster_leiden()` (7). More details can be found in Seurat's
+#' `FindClusters` function.
 #' @param clustering_arguments A list containing the arguments that will be
 #' passed to the community detection algorithm, such as the number of iterations
 #' and the number of starts. Refer to the Seurat's `FindClusters` function
@@ -189,8 +190,8 @@ assess_feature_stability <- function(data_matrix,
         stop("ecs_thresh parameter should be numeric")
     }
 
-    if (!is.numeric(clustering_algorithm) || length(clustering_algorithm) > 1 || !(clustering_algorithm %in% 1:6)) {
-        stop("algorithm should be a number between 1 and 6")
+    if (!is.numeric(clustering_algorithm) || length(clustering_algorithm) > 1 || !(clustering_algorithm %in% 1:7)) {
+        stop("algorithm should be a number between 1 and 7")
     }
 
     if (is.null(rownames(data_matrix))) {
@@ -233,6 +234,7 @@ assess_feature_stability <- function(data_matrix,
         )
     }
 
+    preflight_clustering_algorithms(clustering_algorithm)
     clustering_arguments <- process_clustering_arguments(clustering_arguments, clustering_algorithm)
 
     for (step in steps) {
@@ -246,10 +248,11 @@ assess_feature_stability <- function(data_matrix,
         steps_ecc_list[[object_name]][[step]] <- list()
 
         embedding <- matrix_processing(data_matrix[, used_features, drop = FALSE])
-
-        if (is.null(rownames(embedding))) {
-            rownames(embedding) <- rownames(data_matrix)
-        }
+        embedding <- align_embedding_to_cells(
+            embedding,
+            rownames(data_matrix),
+            label = "matrix_processing() output"
+        )
 
         if (is.null(colnames(embedding))) {
             colnames(embedding) <- paste0("PC_", seq_len(ncol(embedding)))
@@ -624,7 +627,7 @@ plot_feature_per_resolution_stability_boxplot <- function(feature_object_list,
             as.numeric(x[[resolution]]$ecc)
         })
 
-        melt_object <- reshape2::melt(list_ecc)
+        melt_object <- melt_named_list(list_ecc)
         melt_object$L1 <- factor(
             melt_object$L1,
             levels = stringr::str_sort(unique(melt_object$L1), numeric = TRUE)
@@ -770,7 +773,7 @@ plot_feature_overall_stability_boxplot <- function(feature_object_list,
 
     # create a dataframe based on the object returned by `get_feature_stability`
     for (config_name in names(feature_object_list)) {
-        melt_object <- reshape2::melt(lapply(feature_object_list[[config_name]], function(by_step) {
+        melt_object <- melt_named_list(lapply(feature_object_list[[config_name]], function(by_step) {
             sapply(by_step, function(by_res) {
                 summary_function(by_res$ecc)
             })

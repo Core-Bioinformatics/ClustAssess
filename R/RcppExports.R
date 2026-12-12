@@ -33,6 +33,14 @@ disjointECSaverage <- function(mb1, mb2) {
     .Call('_ClustAssess_disjointECSaverage', PACKAGE = 'ClustAssess', mb1, mb2)
 }
 
+consensus_pac_init_cpp <- function(n_total, n_k, lower_lim, upper_lim) {
+    .Call('_ClustAssess_consensus_pac_init_cpp', PACKAGE = 'ClustAssess', n_total, n_k, lower_lim, upper_lim)
+}
+
+consensus_pac_step_cpp <- function(state_ptr, sampling_indices, cuts_matrix) {
+    .Call('_ClustAssess_consensus_pac_step_cpp', PACKAGE = 'ClustAssess', state_ptr, sampling_indices, cuts_matrix)
+}
+
 calculate_pac_cpp <- function(indicator, connectivity, lower_lim, upper_lim) {
     .Call('_ClustAssess_calculate_pac_cpp', PACKAGE = 'ClustAssess', indicator, connectivity, lower_lim, upper_lim)
 }

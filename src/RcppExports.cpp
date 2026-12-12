@@ -106,6 +106,33 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// consensus_pac_init_cpp
+SEXP consensus_pac_init_cpp(int n_total, int n_k, double lower_lim, double upper_lim);
+RcppExport SEXP _ClustAssess_consensus_pac_init_cpp(SEXP n_totalSEXP, SEXP n_kSEXP, SEXP lower_limSEXP, SEXP upper_limSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< int >::type n_total(n_totalSEXP);
+    Rcpp::traits::input_parameter< int >::type n_k(n_kSEXP);
+    Rcpp::traits::input_parameter< double >::type lower_lim(lower_limSEXP);
+    Rcpp::traits::input_parameter< double >::type upper_lim(upper_limSEXP);
+    rcpp_result_gen = Rcpp::wrap(consensus_pac_init_cpp(n_total, n_k, lower_lim, upper_lim));
+    return rcpp_result_gen;
+END_RCPP
+}
+// consensus_pac_step_cpp
+NumericVector consensus_pac_step_cpp(SEXP state_ptr, IntegerVector sampling_indices, IntegerMatrix cuts_matrix);
+RcppExport SEXP _ClustAssess_consensus_pac_step_cpp(SEXP state_ptrSEXP, SEXP sampling_indicesSEXP, SEXP cuts_matrixSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< SEXP >::type state_ptr(state_ptrSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type sampling_indices(sampling_indicesSEXP);
+    Rcpp::traits::input_parameter< IntegerMatrix >::type cuts_matrix(cuts_matrixSEXP);
+    rcpp_result_gen = Rcpp::wrap(consensus_pac_step_cpp(state_ptr, sampling_indices, cuts_matrix));
+    return rcpp_result_gen;
+END_RCPP
+}
 // calculate_pac_cpp
 double calculate_pac_cpp(IntegerMatrix indicator, NumericMatrix connectivity, double lower_lim, double upper_lim);
 RcppExport SEXP _ClustAssess_calculate_pac_cpp(SEXP indicatorSEXP, SEXP connectivitySEXP, SEXP lower_limSEXP, SEXP upper_limSEXP) {
@@ -216,6 +243,8 @@ static const R_CallMethodDef CallEntries[] = {
     {"_ClustAssess_myContTable", (DL_FUNC) &_ClustAssess_myContTable, 4},
     {"_ClustAssess_disjointECS", (DL_FUNC) &_ClustAssess_disjointECS, 2},
     {"_ClustAssess_disjointECSaverage", (DL_FUNC) &_ClustAssess_disjointECSaverage, 2},
+    {"_ClustAssess_consensus_pac_init_cpp", (DL_FUNC) &_ClustAssess_consensus_pac_init_cpp, 4},
+    {"_ClustAssess_consensus_pac_step_cpp", (DL_FUNC) &_ClustAssess_consensus_pac_step_cpp, 3},
     {"_ClustAssess_calculate_pac_cpp", (DL_FUNC) &_ClustAssess_calculate_pac_cpp, 4},
     {"_ClustAssess_pruneSNN", (DL_FUNC) &_ClustAssess_pruneSNN, 2},
     {"_ClustAssess_computeSNN", (DL_FUNC) &_ClustAssess_computeSNN, 3},

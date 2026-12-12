@@ -12,7 +12,10 @@ generate_colours <- function(n_unique_values, qualpalr_colorspace, single_color 
     # }
 
     if (n_unique_values > 1) {
-        return(qualpalr::qualpal(n_unique_values, colorspace = qualpalr_colorspace)$hex)
+        if (requireNamespace("qualpalr", quietly = TRUE)) {
+            return(qualpalr::qualpal(n_unique_values, colorspace = qualpalr_colorspace)$hex)
+        }
+        return(grDevices::hcl.colors(n_unique_values, palette = "Dark 3"))
     }
 
     single_color
@@ -77,6 +80,84 @@ write_objects <- function(clustassess_object,
                           gene_variance_threshold = 0,
                           summary_function = stats::median,
                           qualpalr_colorspace = list(h = c(0, 360), s = c(0.1, 0.5), l = c(0.6, 0.85))) {
+    require_optional_packages("rhdf5", "write_objects()")
+
+    if (!is.numeric(chunk_size) || length(chunk_size) != 1L || !is.finite(chunk_size) ||
+        chunk_size < 1 || chunk_size != floor(chunk_size) || chunk_size > .Machine$integer.max) {
+        stop("`chunk_size` must be a single positive 32-bit integer.")
+    }
+    chunk_size <- as.integer(chunk_size)
+
+    if (!is.numeric(gene_variance_threshold) || length(gene_variance_threshold) != 1L ||
+        !is.finite(gene_variance_threshold)) {
+        stop("`gene_variance_threshold` must be a single finite numeric value.")
+    }
+
+    if (is.null(dim(expression_matrix)) || length(dim(expression_matrix)) != 2L ||
+        nrow(expression_matrix) < 1L || ncol(expression_matrix) < 1L) {
+        stop("`expression_matrix` must be a non-empty 2D matrix.")
+    }
+    validate_cell_ids(rownames(expression_matrix), "rownames(expression_matrix)")
+    expr_cells <- validate_cell_ids(colnames(expression_matrix), "colnames(expression_matrix)")
+
+    # Capture positional metadata cell names from the ORIGINAL expression_matrix
+    # column order BEFORE any canonical alignment against clustassess_object.
+    if (!is.null(metadata)) {
+        if (!is.data.frame(metadata)) {
+            stop("`metadata` must be a data.frame.")
+        }
+        if (nrow(metadata) != length(expr_cells)) {
+            stop("The number of rows in metadata must equal ncol(expression_matrix).")
+        }
+        if (xor("UMAP_1" %in% colnames(metadata), "UMAP_2" %in% colnames(metadata))) {
+            stop("`UMAP_1` and `UMAP_2` must be provided together in `metadata`.")
+        }
+        if (all(c("UMAP_1", "UMAP_2") %in% colnames(metadata))) {
+            u1 <- metadata[["UMAP_1"]]
+            u2 <- metadata[["UMAP_2"]]
+            if (!is.numeric(u1) || !is.numeric(u2) || any(!is.finite(u1)) || any(!is.finite(u2))) {
+                stop("`UMAP_1` and `UMAP_2` in `metadata` must be finite numeric columns.")
+            }
+        }
+        if (.row_names_info(metadata, 1L) <= 0L) {
+            rownames(metadata) <- expr_cells
+        }
+    }
+
+    ca_cells <- NULL
+    if (!is.null(clustassess_object)) {
+        ca_cells <- extract_clustassess_cell_order(clustassess_object, expected_n_cells = ncol(expression_matrix))
+        if (is.null(ca_cells)) {
+            warning("clustassess_object has no cell identifiers; assuming positional alignment with expression_matrix columns.", call. = FALSE)
+        } else {
+            cell_idx <- match(ca_cells, expr_cells)
+            if (anyNA(cell_idx)) {
+                stop("expression_matrix cell names do not match clustassess_object cell identifiers.")
+            }
+            if (!identical(cell_idx, seq_along(expr_cells))) {
+                expression_matrix <- expression_matrix[, cell_idx, drop = FALSE]
+                expr_cells <- ca_cells
+            }
+        }
+        # Preflight required UMAP embeddings for top configurations before creating any files
+        top_ftypes <- setdiff(names(clustassess_object), c("feature_stability", "feature_ordering", "colors"))
+        for (ft in top_ftypes) {
+            if (!is.list(clustassess_object[[ft]])) next
+            for (sz in setdiff(names(clustassess_object[[ft]]), "feature_list")) {
+                cfg <- clustassess_object[[ft]][[sz]]
+                if (is.list(cfg) && is.null(cfg$umap)) {
+                    stop(glue::glue(
+                        "Configuration {ft}/{sz} is missing a UMAP embedding. Re-run `automatic_stability_assessment()` with `compute_umap_embeddings = TRUE`."
+                    ))
+                }
+            }
+        }
+    }
+
+    if (!dir.exists(project_folder)) {
+        dir.create(project_folder, recursive = TRUE)
+    }
+
     metadata_file_name <- file.path(project_folder, "metadata.rds")
     stability_file_name <- file.path(project_folder, "stability.h5")
     expr_file_name <- file.path(project_folder, "expression.h5")
@@ -93,31 +174,59 @@ write_objects <- function(clustassess_object,
         stop(glue::glue("File {metadata_file_name} already exists!"))
     }
 
-    # metadata file
-    print(glue::glue("[{Sys.time()}] Writing the metadata"))
+    # Preflight metadata validation & alignment before writing anything
     if (is.null(metadata)) {
         metadata <- data.frame(
             one_level = rep("one_level", ncol(expression_matrix)),
-            row.names = colnames(expression_matrix)
+            row.names = expr_cells
         )
     } else {
+        if (!is.data.frame(metadata)) {
+            stop("`metadata` must be a data.frame.")
+        }
         if (nrow(metadata) != ncol(expression_matrix)) {
             stop("The number of rows in metadata must equal ncol(expression_matrix).")
         }
-        cell_names <- colnames(expression_matrix)
-        if (!is.null(cell_names) && .row_names_info(metadata, 1L) > 0L) {
-            mtd_names <- rownames(metadata)
-            if (anyNA(mtd_names) || anyDuplicated(mtd_names)) {
-                stop("metadata rownames must be unique and non-missing.")
-            }
-            idx <- match(cell_names, mtd_names)
+        if (xor("UMAP_1" %in% colnames(metadata), "UMAP_2" %in% colnames(metadata))) {
+            stop("`UMAP_1` and `UMAP_2` must be provided together in `metadata`.")
+        }
+        if (.row_names_info(metadata, 1L) > 0L) {
+            mtd_names <- validate_cell_ids(rownames(metadata), "metadata rownames")
+            idx <- match(expr_cells, mtd_names)
             if (anyNA(idx)) {
                 stop("metadata rownames do not match expression_matrix cell names.")
             }
             metadata <- metadata[idx, , drop = FALSE]
+        } else {
+            rownames(metadata) <- expr_cells
         }
         metadata$one_level <- factor(rep("one_level", nrow(metadata)))
     }
+
+    # Preflight Pass 1: chunked variance & mean scan BEFORE touching disk
+    print(glue::glue("[{Sys.time()}] Removing the genes from the expression matrix with low variance"))
+    num_rows <- nrow(expression_matrix)
+    num_cols <- ncol(expression_matrix)
+    row_vars <- numeric(num_rows)
+    row_means <- numeric(num_rows)
+    num_scan_chunks <- as.integer(ceiling(num_rows / chunk_size))
+    for (i in seq_len(num_scan_chunks)) {
+        start_row <- (i - 1L) * chunk_size + 1L
+        end_row <- min(i * chunk_size, num_rows)
+        chunk_matrix <- as.matrix(expression_matrix[start_row:end_row, , drop = FALSE])
+        row_vars[start_row:end_row] <- matrixStats::rowVars(chunk_matrix)
+        row_means[start_row:end_row] <- matrixStats::rowMeans2(chunk_matrix)
+    }
+
+    keep_idx <- which(!is.na(row_vars) & (row_vars > gene_variance_threshold))
+    if (length(keep_idx) == 0L) {
+        stop("No genes have variance above `gene_variance_threshold`.")
+    }
+    gene_avg_expression <- row_means[keep_idx]
+    order_expression <- order(gene_avg_expression, decreasing = TRUE)
+    sorted_keep_idx <- keep_idx[order_expression]
+    gene_avg_expression <- gene_avg_expression[order_expression]
+    n_kept <- length(sorted_keep_idx)
 
     metadata_columns <- colnames(metadata)
     metadata_colors <- list()
@@ -145,18 +254,38 @@ write_objects <- function(clustassess_object,
                 metadata[, mtd_col] <- NULL
             }
         } else if (is.logical(metadata[, mtd_col])) {
-            metadata_unique[[mtd_col]] <- c(FALSE, TRUE)
-            metadata_colors[[mtd_col]] <- qualpalr::qualpal(2, colorspace = qualpalr_colorspace)$hex
+            col_vals <- as.character(metadata[, mtd_col])
+            col_levels <- c("FALSE", "TRUE")
+            if (anyNA(col_vals)) {
+                col_vals[is.na(col_vals)] <- "N/A"
+                col_levels <- c(col_levels, "N/A")
+            }
+            metadata[, mtd_col] <- factor(col_vals, levels = col_levels)
+            metadata_unique[[mtd_col]] <- col_levels
+            metadata_colors[[mtd_col]] <- generate_colours(length(col_levels), qualpalr_colorspace)
         }
     }
 
+    # Transactional sibling staging directory so failed exports leave no partial files
+    stage_dir <- tempfile(".clustassess_stage_", tmpdir = project_folder)
+    dir.create(stage_dir, recursive = TRUE)
+    on.exit({
+        if (dir.exists(stage_dir)) {
+            unlink(stage_dir, recursive = TRUE)
+        }
+    }, add = TRUE)
+    stage_metadata_file <- file.path(stage_dir, "metadata.rds")
+    stage_stability_file <- file.path(stage_dir, "stability.h5")
+    stage_expr_file <- file.path(stage_dir, "expression.h5")
+
+    print(glue::glue("[{Sys.time()}] Writing the metadata"))
     saveRDS(
         list(
             metadata = metadata,
             metadata_colors = metadata_colors,
             metadata_unique = metadata_unique
         ),
-        metadata_file_name
+        stage_metadata_file
     )
 
     if (!is.null(clustassess_object)) {
@@ -326,6 +455,7 @@ write_objects <- function(clustassess_object,
 
                 # remove the list of unecessary partitions
                 cl_methods <- names(clustassess_object[[ftype]][[fsize]]$clustering_stability$split_by_k)
+                unique_n_colors <- union(unique_n_colors, seq_len(length(cl_methods)))
                 by_res_summary_chunks <- list()
                 by_k_summary_chunks <- list()
                 by_res_idx <- 0L
@@ -334,11 +464,21 @@ write_objects <- function(clustassess_object,
                 for (cl_method in cl_methods) {
                     cl_method_index <- algorithm_names_mapping[[cl_method]]
                     # --- split by resolution ---
-                    for (res in names(clustassess_object[[ftype]][[fsize]]$clustering_stability$split_by_resolution[[cl_method]])) {
+                    res_names <- names(clustassess_object[[ftype]][[fsize]]$clustering_stability$split_by_resolution[[cl_method]])
+                    res_nums <- as.numeric(res_names)
+                    res_keys <- sprintf("%.6f", res_nums)
+                    if (anyDuplicated(res_keys)) {
+                        res_keys <- sprintf("%.12f", res_nums)
+                        if (anyDuplicated(res_keys)) {
+                            stop(glue::glue("Duplicate resolution keys detected for {ftype}/{fsize}/{cl_method}; resolutions must be distinct."))
+                        }
+                    }
+                    names(res_keys) <- res_names
+                    for (res in res_names) {
                         # update the ecc lists for the boxplots
                         ecc <- clustassess_object[[ftype]][[fsize]]$clustering_stability$split_by_resolution[[cl_method]][[res]]$ecc
                         ecc_order <- order(ecc)
-                        res_format <- sprintf("%.6f", as.numeric(res))
+                        res_format <- res_keys[[res]]
                         ecc_list_by_res[[paste(res_format, cl_method, sep = ";")]] <- ecc[ecc_order]
                         ecc_order_list_by_res[[paste(res_format, cl_method, sep = ";")]] <- Matrix::invPerm(ecc_order)
 
@@ -425,63 +565,53 @@ write_objects <- function(clustassess_object,
         feature_names <- names(feature_ordering$original)
     }
 
-    # should sparse matrix be used for storing?
-    # advantages: lower required space
-    # disadvantages: would the rows be as easily accesible as in a normal matrix?
-    print(glue::glue("[{Sys.time()}] Removing the genes from the expression matrix with low variance"))
-    expression_matrix <- dense_rows_above_variance(
-        expression_matrix,
-        chunk_size,
-        gene_variance_threshold
-    )
-    print("chunks merged")
- 
-    gene_avg_expression <- matrixStats::rowMeans2(expression_matrix)
-    order_expression <- order(gene_avg_expression, decreasing = TRUE)
-    # order the genes based on their average expression
-    expression_matrix <- expression_matrix[order_expression, , drop = FALSE]
-    gene_avg_expression <- gene_avg_expression[order_expression]
+    print(glue::glue("[{Sys.time()}] Writing the gene and rank matrices"))
 
-    print(glue::glue("[{Sys.time()}] Writing the gene matrix"))
+    rhdf5::h5createFile(stage_expr_file)
 
-    rhdf5::h5createFile(expr_file_name)
-
-    rhdf5::h5createDataset(expr_file_name, "rank_matrix",
+    rhdf5::h5createDataset(stage_expr_file, "rank_matrix",
         level = compression_level,
-        dims = c(nrow(expression_matrix), ncol(expression_matrix)),
+        dims = c(n_kept, num_cols),
         storage.mode = "integer",
-        chunk = c(min(chunk_size, nrow(expression_matrix)), ncol(expression_matrix))
+        chunk = c(min(chunk_size, n_kept), num_cols)
     )
 
-    rhdf5::h5createDataset(expr_file_name, "expression_matrix",
+    rhdf5::h5createDataset(stage_expr_file, "expression_matrix",
         level = compression_level,
-        dims = c(nrow(expression_matrix), ncol(expression_matrix)),
-        maxdims = c(nrow(expression_matrix), ncol(expression_matrix)),
+        dims = c(n_kept, num_cols),
+        maxdims = c(n_kept, num_cols),
         storage.mode = "double",
-        chunk = c(1, ncol(expression_matrix))
+        chunk = c(1, num_cols)
     )
 
-    rhdf5::h5write(rownames(expression_matrix), expr_file_name, "genes")
-    rhdf5::h5write(colnames(expression_matrix), expr_file_name, "cells")
-    rhdf5::h5write(gene_avg_expression, expr_file_name, "average_expression")
-    rhdf5::h5write(chunk_size, expr_file_name, "chunk_size")
-    rhdf5::h5write(expression_matrix, expr_file_name, "expression_matrix")
+    rhdf5::h5write(rownames(expression_matrix)[sorted_keep_idx], stage_expr_file, "genes")
+    rhdf5::h5write(expr_cells, stage_expr_file, "cells")
+    rhdf5::h5write(gene_avg_expression, stage_expr_file, "average_expression")
+    rhdf5::h5write(chunk_size, stage_expr_file, "chunk_size")
 
-    print(glue::glue("[{Sys.time()}] Writing the rank matrix"))
-    nchunks <- ceiling(nrow(expression_matrix) / chunk_size)
+    nchunks <- as.integer(ceiling(n_kept / chunk_size))
     for (i in seq_len(nchunks)) {
-        start_row <- chunk_size * (i - 1) + 1
-        end_row <- min(chunk_size * i, nrow(expression_matrix))
-        index_list <- seq(from = start_row, to = end_row, by = 1)
+        start_row <- chunk_size * (i - 1L) + 1L
+        end_row <- min(chunk_size * i, n_kept)
+        out_rows <- seq.int(start_row, end_row)
+        src_rows <- sorted_keep_idx[out_rows]
+        expr_chunk <- as.matrix(expression_matrix[src_rows, , drop = FALSE])
+        storage.mode(expr_chunk) <- "double"
+        rhdf5::h5write(
+            expr_chunk,
+            stage_expr_file,
+            "expression_matrix",
+            index = list(out_rows, NULL)
+        )
         rank_chunk <- matrixStats::rowRanks(
-            expression_matrix[index_list, , drop = FALSE],
+            expr_chunk,
             ties.method = "min"
         )
         rhdf5::h5write(
             rank_chunk,
-            expr_file_name,
+            stage_expr_file,
             "rank_matrix",
-            index = list(index_list, NULL)
+            index = list(out_rows, NULL)
         )
     }
 
@@ -489,21 +619,60 @@ write_objects <- function(clustassess_object,
         print(glue::glue("[{Sys.time()}] Writing the feature stability"))
 
         # the object for stability
-        rhdf5::h5createFile(stability_file_name)
+        rhdf5::h5createFile(stage_stability_file)
+        if (!is.null(ca_cells)) {
+            rhdf5::h5write(ca_cells, stage_stability_file, "cells", level = compression_level)
+        }
         rhdf5::h5write(
             clustassess_object$feature_stability,
-            stability_file_name,
+            stage_stability_file,
             "feature_stability",
             level = compression_level
         )
-        rhdf5::h5write(clustassess_object$feature_ordering, stability_file_name, "feature_ordering", level = compression_level)
+        rhdf5::h5write(clustassess_object$feature_ordering, stage_stability_file, "feature_ordering", level = compression_level)
         print(glue::glue("[{Sys.time()}] Writing the stability object"))
 
         for (feature_type in names(clustassess_object$feature_ordering[[1]])) {
-            rhdf5::h5write(clustassess_object[[feature_type]], stability_file_name, feature_type, level = compression_level)
+            rhdf5::h5write(clustassess_object[[feature_type]], stage_stability_file, feature_type, level = compression_level)
         }
-        rhdf5::h5write(unique_colors, stability_file_name, "colors", level = compression_level)
+        rhdf5::h5write(unique_colors, stage_stability_file, "colors", level = compression_level)
     }
+
+    moved_dests <- character(0)
+    rollback_moved <- function() {
+        if (length(moved_dests) > 0L) {
+            unlink(moved_dests)
+        }
+    }
+    move_staged <- function(src, dst) {
+        if (file.exists(dst) || dir.exists(dst)) {
+            rollback_moved()
+            stop(sprintf("Destination '%s' already exists; aborting export finalization.", dst), call. = FALSE)
+        }
+        ok <- isTRUE(suppressWarnings(file.rename(src, dst)))
+        if (!ok) {
+            copied <- isTRUE(suppressWarnings(file.copy(src, dst, overwrite = FALSE)))
+            if (!copied || !file.exists(dst)) {
+                if (file.exists(dst)) unlink(dst)
+                rollback_moved()
+                stop(sprintf("Failed to finalize staged file '%s'.", dst), call. = FALSE)
+            }
+            unlink(src)
+        }
+        moved_dests <<- c(moved_dests, dst)
+        invisible(dst)
+    }
+    tryCatch({
+        move_staged(stage_metadata_file, metadata_file_name)
+        move_staged(stage_expr_file, expr_file_name)
+        if (!is.null(clustassess_object)) {
+            move_staged(stage_stability_file, stability_file_name)
+        }
+    }, error = function(e) {
+        rollback_moved()
+        stop(e)
+    })
+    unlink(stage_dir, recursive = TRUE)
     print(glue::glue("[{Sys.time()}] Done"))
 }
 
@@ -521,13 +690,75 @@ write_shiny_app.Seurat <- function(object,
                                    height_ratio = 0.6,
                                    qualpalr_colorspace = list(h = c(0, 360), s = c(0.1, 0.5), l = c(0.6, 0.85)),
                                    prompt_feature_choice = TRUE) {
-    mtd_df <- object@meta.data
-    if ("umap" %in% names(object@reductions)) {
-        mtd_df <- cbind(mtd_df, object@reductions$umap@cell.embeddings)
-        colnames(mtd_df)[(ncol(mtd_df) - 1):ncol(mtd_df)] <- c("UMAP_1", "UMAP_2")
+    if (is.null(assay_name)) {
+        assay_name <- SeuratObject::DefaultAssay(object)
+    }
+    assay_obj <- object[[assay_name]]
+    if (inherits(assay_obj, "Assay5")) {
+        data_layers <- grep("^data($|\\.)", SeuratObject::Layers(object, assay = assay_name), value = TRUE)
+        if (length(data_layers) == 0L) {
+            stop(glue::glue(
+                "Assay '{assay_name}' has no normalized 'data' layer. Run `Seurat::NormalizeData()` before `write_shiny_app()`."
+            ))
+        }
+        if (length(data_layers) > 1L) {
+            object <- SeuratObject::JoinLayers(object, assay = assay_name, layers = "data")
+        }
+    }
+    expr_data <- SeuratObject::LayerData(object, assay = assay_name, layer = "data")
+    if (is.null(dim(expr_data)) || nrow(expr_data) == 0L || ncol(expr_data) == 0L) {
+        stop(glue::glue(
+            "Assay '{assay_name}' has an empty 'data' layer. Run `Seurat::NormalizeData()` before `write_shiny_app()`."
+        ))
+    }
+
+    if (is.null(metadata)) {
+        mtd_df <- object@meta.data
+    } else {
+        if (!is.data.frame(metadata)) {
+            stop("`metadata` must be a data.frame.")
+        }
+        if (xor("UMAP_1" %in% colnames(metadata), "UMAP_2" %in% colnames(metadata))) {
+            stop("`UMAP_1` and `UMAP_2` must be provided together in `metadata`.")
+        }
+        mtd_df <- metadata
+    }
+    if ("umap" %in% names(object@reductions) &&
+        !all(c("UMAP_1", "UMAP_2") %in% colnames(mtd_df))) {
+        raw_umap <- object@reductions$umap@cell.embeddings
+        if (is.null(dim(raw_umap)) || ncol(raw_umap) < 2L) {
+            stop("Seurat `umap` reduction must have at least 2 dimensions.")
+        }
+        umap_emb <- raw_umap[, 1:2, drop = FALSE]
+        if (any(!is.finite(umap_emb))) {
+            stop("Seurat `umap` reduction contains non-finite coordinates.")
+        }
+        if (.row_names_info(mtd_df, 1L) > 0L) {
+            if (!is.null(rownames(umap_emb))) {
+                idx <- match(rownames(mtd_df), rownames(umap_emb))
+                if (anyNA(idx)) {
+                    stop("`metadata` rownames do not match Seurat `umap` cell names.")
+                }
+                umap_emb <- umap_emb[idx, , drop = FALSE]
+            }
+        } else {
+            if (nrow(mtd_df) != ncol(expr_data)) {
+                stop("The number of rows in metadata must equal the number of cells in the Seurat object.")
+            }
+            rownames(mtd_df) <- colnames(expr_data)
+            if (!is.null(rownames(umap_emb))) {
+                idx <- match(colnames(expr_data), rownames(umap_emb))
+                if (anyNA(idx)) {
+                    stop("Seurat `umap` cell names do not match expression matrix cells.")
+                }
+                umap_emb <- umap_emb[idx, , drop = FALSE]
+            }
+        }
+        mtd_df <- cbind(mtd_df, umap_emb)
+        colnames(mtd_df)[(ncol(mtd_df) - 1L):ncol(mtd_df)] <- c("UMAP_1", "UMAP_2")
     }
     write_shiny_app(
-        object = Seurat::GetAssayData(object, assay = assay_name, layer = "data"),
+        object = expr_data,
         metadata = mtd_df,
         clustassess_object = clustassess_object,
         project_folder = project_folder,
@@ -556,16 +787,29 @@ write_shiny_app.default <- function(object,
                                     height_ratio = 0.6,
                                     qualpalr_colorspace = list(h = c(0, 360), s = c(0.1, 0.5), l = c(0.6, 0.85)),
                                     prompt_feature_choice = TRUE) {
-    if (inherits(object, "dgCMatrix")) {
-        nFeature <- Matrix::colSums(object > 0)
-    } else {
-        nFeature <- matrixStats::colSums2(object > 0)
-    }
-
     warning_message <- ""
     shiny_app_title <- paste("ClustAssess ShinyApp -", shiny_app_title)
 
-    if (!is.null(clustassess_object)) {
+    if (!is.null(clustassess_object) && isTRUE(prompt_feature_choice)) {
+        # Compute detected features per cell in bounded row chunks to support
+        # dense, dgCMatrix, dgRMatrix, and DelayedMatrix without full densification.
+        n_rows_obj <- nrow(object)
+        n_cols_obj <- ncol(object)
+        nFeature <- numeric(n_cols_obj)
+        block_size <- 500L
+        n_blocks <- as.integer(ceiling(n_rows_obj / block_size))
+        for (b in seq_len(n_blocks)) {
+            r1 <- (b - 1L) * block_size + 1L
+            r2 <- min(b * block_size, n_rows_obj)
+            blk <- object[r1:r2, , drop = FALSE]
+            if (inherits(blk, "sparseMatrix")) {
+                nFeature <- nFeature + Matrix::colSums(blk > 0)
+            } else {
+                blk_mat <- as.matrix(blk)
+                nFeature <- nFeature + colSums(blk_mat > 0, na.rm = TRUE)
+            }
+        }
+
         for (ftype in names(clustassess_object$feature_stability$by_steps)) {
             fsizes <- as.integer(names(clustassess_object$feature_stability$by_steps[[ftype]]))
             fsizes <- fsizes[which(fsizes > stats::median(nFeature))]
@@ -574,20 +818,24 @@ write_shiny_app.default <- function(object,
             }
         }
 
-        if (prompt_feature_choice && stringr::str_length(warning_message) > 0) {
+        if (stringr::str_length(warning_message) > 0) {
             while (TRUE) {
-                warning(glue::glue("WARNING: The following configurations -- {warning_message} have a size above the average number of nFeatures per cell - {median(nFeature)}.\nIncreasing the number of features above the average will lead to introduction of noise in the data, thus we recommed re-running ClustAssess with lower values for the feature steps.\nPlease type `yes` or `no` if you want to continue creating the ClustAssess shiny app."), immediate. = TRUE)
+                warning(glue::glue("WARNING: The following configurations -- {warning_message} have a size above the average number of nFeatures per cell - {stats::median(nFeature)}.\nIncreasing the number of features above the average will lead to introduction of noise in the data, thus we recommed re-running ClustAssess with lower values for the feature steps.\nPlease type `yes` or `no` if you want to continue creating the ClustAssess shiny app."), immediate. = TRUE)
                 if (interactive()) {
                     user_input <- readline()
                 } else {
                     user_input <- readLines("stdin", n = 1)
                 }
 
-                if (user_input == "no") {
+                if (length(user_input) == 0L) {
+                    stop("No response received at feature-size confirmation prompt (non-interactive EOF). Pass `prompt_feature_choice = FALSE` for automated app generation.")
+                }
+
+                if (identical(user_input, "no")) {
                     return()
                 }
 
-                if (user_input == "yes") {
+                if (identical(user_input, "yes")) {
                     break
                 }
             }
@@ -595,7 +843,11 @@ write_shiny_app.default <- function(object,
     }
 
     if (!dir.exists(project_folder)) {
-        dir.create(project_folder)
+        dir.create(project_folder, recursive = TRUE)
+    }
+    app_file <- file.path(project_folder, "app.R")
+    if (dir.exists(app_file) || file.exists(app_file)) {
+        stop(glue::glue("Cannot write launcher: '{app_file}' already exists."))
     }
 
     write_objects(
@@ -607,8 +859,38 @@ write_shiny_app.default <- function(object,
         summary_function = summary_function,
         qualpalr_colorspace = qualpalr_colorspace
     )
+    exporter_files <- c(
+        file.path(project_folder, "metadata.rds"),
+        file.path(project_folder, "expression.h5"),
+        if (!is.null(clustassess_object)) file.path(project_folder, "stability.h5")
+    )
 
-    file_content <- paste0("
+    tmp_app <- tempfile(".app_stage_", tmpdir = project_folder, fileext = ".R")
+    app_write_started <- FALSE
+    on.exit({
+        if (file.exists(tmp_app)) unlink(tmp_app)
+    }, add = TRUE)
+    tryCatch({
+        file_content <- paste0("
+        required_app_pkgs <- c(\"shiny\", \"shinyjs\", \"shinyLP\", \"shinyWidgets\", \"rhdf5\", \"DT\", \"plotly\", \"vioplot\")
+        missing_app_pkgs <- required_app_pkgs[!vapply(required_app_pkgs, requireNamespace, logical(1), quietly = TRUE)]
+        if (length(missing_app_pkgs) > 0L) {
+            bioc_pkgs <- intersect(missing_app_pkgs, c(\"rhdf5\", \"ComplexHeatmap\"))
+            cran_pkgs <- setdiff(missing_app_pkgs, bioc_pkgs)
+            hints <- character(0)
+            if (length(cran_pkgs) > 0L) {
+                hints <- c(hints, paste0(\"install.packages(c(\", paste0(\"'\", cran_pkgs, \"'\", collapse = \", \"), \"))\"))
+            }
+            if (length(bioc_pkgs) > 0L) {
+                hints <- c(hints, paste0(\"BiocManager::install(c(\", paste0(\"'\", bioc_pkgs, \"'\", collapse = \", \"), \"))\"))
+            }
+            stop(
+                \"ClustAssess Shiny app requires missing optional package(s): \",
+                paste(missing_app_pkgs, collapse = \", \"),
+                \". Install with: \", paste(hints, collapse = \"; \"),
+                call. = FALSE
+            )
+        }
         library(ggplot2)
         library(shiny)
         library(shinyjs)
@@ -708,12 +990,14 @@ write_shiny_app.default <- function(object,
         navbarPage(", deparse1(shiny_app_title), ", windowTitle = ", deparse1(shiny_app_title), ", position = \"fixed-top\", inverse = TRUE),
         tabsetPanel(
             id = \"tabset_id\",
-            ui_landing_page(\"landing_page\"),
+            ui_landing_page(\"landing_page\"),",
+            ifelse(is.null(clustassess_object), "", "
             ui_dimensionality_reduction(\"dim_reduc\"),
             ui_graph_construction(\"graph_constr\"),
-            ui_graph_clustering(\"graph_clust\"),
-            ui_comparisons(\"comparison\"),
-            ui_sandbox(\"sandbox\")
+            ui_graph_clustering(\"graph_clust\"),"), "
+            ui_comparisons(\"comparison\")",
+            ifelse(is.null(clustassess_object), "", ",
+            ui_sandbox(\"sandbox\")"), "
         )
         )
 
@@ -731,38 +1015,47 @@ write_shiny_app.default <- function(object,
         )
         cchoice <- reactiveVal()
         height_ratio <- ", height_ratio, " # used to control the height of the plot proportional to the window's height
-        landing_loaded <- FALSE
+        loaded_tabs <- logical(6)
         observe({
             runjs(\"window.scrollTo(0, 0)\")
             tab_number <- as.integer(tabs_numbers[input$tabset_id])
-            print(tab_number)
-
-            if (tab_number == 1 && !landing_loaded) {
-            landing_loaded <<- TRUE
-            server_landing_page(\"landing_page\", height_ratio, reactive(input$dimension), session, ", deparse1(organism_enrichment), ")
+            if (is.na(tab_number)) {
+                return()
             }
-            
+
+            if (tab_number == 1 && !loaded_tabs[1]) {
+                loaded_tabs[1] <<- TRUE
+                server_landing_page(\"landing_page\", height_ratio, reactive(input$dimension), session, ", deparse1(organism_enrichment), ")
+            }
             ",
             ifelse(is.null(clustassess_object), "",
-            "if (tab_number == 2) {
-            fchoice(server_dimensionality_reduction(\"dim_reduc\", session))
+            "if (tab_number == 2 && !loaded_tabs[2]) {
+                loaded_tabs[2] <<- TRUE
+                fchoice(server_dimensionality_reduction(\"dim_reduc\", session))
             }
 
-            if (tab_number == 3) {
-            server_graph_construction(\"graph_constr\", fchoice())
+            if (tab_number == 3 && !loaded_tabs[3]) {
+                loaded_tabs[3] <<- TRUE
+                server_graph_construction(\"graph_constr\", fchoice)
             }
 
-            if (tab_number == 4) {
-            cchoice(server_graph_clustering(\"graph_clust\", fchoice(), session))
+            if (tab_number == 4 && !loaded_tabs[4]) {
+                loaded_tabs[4] <<- TRUE
+                cchoice(server_graph_clustering(\"graph_clust\", fchoice, session))
             }"),
             "
-            if (tab_number == 5) {
-            server_comparisons(\"comparison\", fchoice(), cchoice())
+            if (tab_number == 5 && !loaded_tabs[5]) {
+                loaded_tabs[5] <<- TRUE
+                server_comparisons(\"comparison\", fchoice, cchoice)
             }
 
-            if (tab_number == 6) {
-            server_sandbox(\"sandbox\")
-            }
+            ",
+            ifelse(is.null(clustassess_object), "",
+            "if (tab_number == 6 && !loaded_tabs[6]) {
+                loaded_tabs[6] <<- TRUE
+                server_sandbox(\"sandbox\")
+            }"), "
+
         }) %>% bindEvent(input$tabset_id)
         }
 
@@ -770,10 +1063,32 @@ write_shiny_app.default <- function(object,
     ")
 
 
-    write(file_content, file.path(project_folder, "app.R"))
-    if (requireNamespace("styler", quietly = TRUE)) {
-        styler::style_file(file.path(project_folder, "app.R"))
-    }
+        writeLines(file_content, tmp_app)
+        if (requireNamespace("styler", quietly = TRUE)) {
+            styler::style_file(tmp_app)
+        }
+        if (dir.exists(app_file) || file.exists(app_file)) {
+            stop(glue::glue("Cannot write launcher: '{app_file}' already exists."), call. = FALSE)
+        }
+        app_write_started <- TRUE
+        ok_app <- isTRUE(suppressWarnings(file.rename(tmp_app, app_file)))
+        if (!ok_app) {
+            copied_app <- isTRUE(suppressWarnings(file.copy(tmp_app, app_file, overwrite = FALSE)))
+            if (!copied_app || !file.exists(app_file)) {
+                if (file.exists(app_file) && !dir.exists(app_file)) {
+                    unlink(app_file)
+                }
+                stop(glue::glue("Failed to finalize launcher '{app_file}'."), call. = FALSE)
+            }
+            unlink(tmp_app)
+        }
+    }, error = function(e) {
+        if (app_write_started && file.exists(app_file) && !dir.exists(app_file)) {
+            unlink(app_file)
+        }
+        unlink(exporter_files[file.exists(exporter_files)])
+        stop(e)
+    })
 }
 
 #' Add metadata to ClustAssess ShinyApp
@@ -823,6 +1138,8 @@ add_metadata <- function(app_folder,
     }
     metadata_columns <- colnames(metadata)
     for (mtd_col in metadata_columns) {
+        existing_metadata$metadata_unique[[mtd_col]] <- NULL
+        existing_metadata$metadata_colors[[mtd_col]] <- NULL
         if (is.factor(metadata[, mtd_col]) || is.character(metadata[, mtd_col])) {
             col_vals <- as.character(metadata[, mtd_col])
             col_vals[is.na(col_vals)] <- "N/A"
@@ -836,12 +1153,19 @@ add_metadata <- function(app_folder,
             existing_metadata$metadata_colors[[mtd_col]] <- col_colours
             metadata[, mtd_col] <- col_factor
         } else if (is.logical(metadata[, mtd_col])) {
-            existing_metadata$metadata_unique[[mtd_col]] <- c(FALSE, TRUE)
-            existing_metadata$metadata_colors[[mtd_col]] <- qualpalr::qualpal(2, colorspace = qualpalr_colorspace)$hex
+            col_vals <- as.character(metadata[, mtd_col])
+            col_levels <- c("FALSE", "TRUE")
+            if (anyNA(col_vals)) {
+                col_vals[is.na(col_vals)] <- "N/A"
+                col_levels <- c(col_levels, "N/A")
+            }
+            metadata[, mtd_col] <- factor(col_vals, levels = col_levels)
+            existing_metadata$metadata_unique[[mtd_col]] <- col_levels
+            existing_metadata$metadata_colors[[mtd_col]] <- generate_colours(length(col_levels), qualpalr_colorspace)
         }
 
         existing_metadata$metadata[[mtd_col]] <- metadata[, mtd_col]
     }
 
-    saveRDS(existing_metadata, metadata_file_name)
+    save_rds_atomic(existing_metadata, metadata_file_name)
 }

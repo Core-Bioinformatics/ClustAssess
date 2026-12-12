@@ -179,84 +179,54 @@ or from github using remotes:
 
 `remotes::install_github("Core-Bioinformatics/ClustAssess")`
 
-The following packages are required for ClustAssess:
+The following core packages are direct `Imports` of ClustAssess (16 non-default packages plus `utils`):
 
 * dplyr
-* DT
 * fastcluster
 * foreach
-* glue
-* Gmedian
 * ggnewscale
 * ggplot2
-* ggrastr
-* ggrepel
-* gprofiler2
+* glue
 * igraph
-* jsonlite
-* leiden
 * Matrix (>= 1.5.0)
 * matrixStats
-* progress
-* stringr
 * paletteer
-* plotly
-* qualpalr (>= 1.0.0)
+* progress
 * RANN
-* reshape2
 * rlang
 * Seurat
-* shiny
-* shinyjs
-* shinyLP
-* shinyWidgets
+* stringr
 * utils
 * uwot
-* vioplot
-* zip
 
-To use all stability-based assessment methods, and run all examples and
-vignettes, the following packages are also needed:
+Optional packages in `Suggests` enable the interactive Shiny application, HDF5
+app export, enrichment analysis, alternative Leiden backends, parallel memory
+sharing, and Monocle conversion:
 
-* colourpicker
-* ComplexHeatmap
-* dbscan
-* DelayedMatrixStats
-* dendextend
-* devtools
-* doParallel
-* doRNG
-* e1071
-* irlba
-* knitr
-* leidenbase
-* monocle3
-* patchwork
-* ragg
-* reactlog
-* rhdf5
-* rmarkdown
-* RhpcBLASctl
-* scales
-* SeuratData
-* SeuratObject
-* SharedObject
-* styler
-* testthat
+* **Shiny app & HDF5 export:** shiny, shinyjs, shinyLP, shinyWidgets, DT, plotly, vioplot, rhdf5, ComplexHeatmap, colourpicker, Gmedian, ggrastr, ggrepel, gprofiler2, jsonlite, qualpalr (>= 1.0.0), ragg, scales, styler, zip
+* **Optional Leiden, parallel, PCA & conversion backends:** leidenbase, leiden, reticulate, doParallel, SharedObject, RhpcBLASctl, irlba, DelayedMatrixStats, monocle3, SeuratObject, data.table, patchwork, devtools, rmarkdown, testthat (>= 3.2.0)
 
-To manually install the required dependencies, please use the following commands:
+Native C-level Leiden clustering via `igraph::cluster_leiden()` (`clustering_algorithm = 7`, `"Leiden_igraph"`) is available out of the box with no Python dependency.
+
+To manually install the core direct dependencies:
 ```r
-install.packages(c("dplyr", "DT", "fastcluster", "foreach", "glue", "Gmedian", "ggnewscale", "ggplot2", "ggrastr", "ggrepel", "gprofiler2", "igraph", "jsonlite", "leiden", "Matrix", "matrixStats", "progress", "stringr", "paletteer", "plotly", "qualpalr", "RANN", "reshape2", "rlang", "Seurat", "shiny", "shinyjs", "shinyLP", "shinyWidgets", "uwot", "vioplot", "zip"), Ncpus = 1)
+install.packages(c("dplyr", "fastcluster", "foreach", "ggnewscale", "ggplot2", "glue", "igraph", "Matrix", "matrixStats", "paletteer", "progress", "RANN", "rlang", "Seurat", "stringr", "uwot"), Ncpus = 1)
 ```
 
-To manually install the suggested dependencies, please use the following commands:
+To install optional dependencies for the ClustAssess Shiny app and HDF5 export:
 ```r
-install.packages(c("colourpicker", "devtools", "doParallel", "doRNG", "irlba", "knitr", "leidenbase", "patchwork", "ragg", "rmarkdown", "RhpcBLASctl", "scales", "SeuratObject", "styler", "testthat"), Ncpus = 1)
+install.packages(c("shiny", "shinyjs", "shinyLP", "shinyWidgets", "DT", "plotly", "vioplot", "colourpicker", "Gmedian", "ggrastr", "ggrepel", "gprofiler2", "jsonlite", "qualpalr", "ragg", "scales", "styler", "zip"), Ncpus = 1)
 
 install.packages("BiocManager")
-BiocManager::install(c("ComplexHeatmap", "DelayedMatrixStats", "rhdf5"))
+BiocManager::install(c("ComplexHeatmap", "rhdf5"))
+```
 
-devtools::install_github('cole-trapnell-lab/monocle3')
+To install optional parallel, alternative Leiden, and conversion dependencies:
+```r
+install.packages(c("data.table", "devtools", "doParallel", "irlba", "leiden", "leidenbase", "patchwork", "reticulate", "rmarkdown", "RhpcBLASctl", "SeuratObject", "testthat"), Ncpus = 1)
+
+BiocManager::install("DelayedMatrixStats")
+devtools::install_github("cole-trapnell-lab/monocle3")
 devtools::install_github("Jiefei-Wang/SharedObject")
 ```
 

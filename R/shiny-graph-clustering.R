@@ -282,6 +282,7 @@ ui_graph_clustering_k_stab <- function(id) {
 #'
 #' @export
 ui_graph_clustering <- function(id) {
+    require_optional_packages(c("shiny", "shinyWidgets", "shinyjs"), "ui_graph_clustering()")
     ns <- shiny::NS(id)
 
     shiny::tabPanel(
@@ -302,44 +303,69 @@ ui_graph_clustering <- function(id) {
 }
 
 ###### SERVER ######
-server_graph_clustering_choice <- function(id, parent_session) {
+resolve_clust_state <- function(clust_state, env) {
+    if (!is.null(clust_state)) {
+        return(clust_state())
+    }
+    list(
+        stab_obj = if (!is.null(env$stab_obj_graph_clust)) env$stab_obj_graph_clust else env$stab_obj,
+        stable_config = env$lock_stable,
+        ftype = env$feature_type,
+        fsize = env$feature_size
+    )
+}
+
+server_graph_clustering_choice <- function(id, parent_session, clust_state = NULL) {
     shiny::moduleServer(
         id,
         function(input, output, session) {
-            clustering_options <- names(pkg_env$stab_obj$structure_list)
-            shiny::updateRadioButtons(
-                session = session,
-                inputId = "radio_cluster_method",
-                choices = clustering_options,
-                selected = clustering_options[1],
-            )
+            env <- get_session_env(session)
 
             shiny::observe({
-                shiny::req(input$radio_cluster_method)
-                k_values <- pkg_env$stab_obj$structure_list[[input$radio_cluster_method]]
+                st <- resolve_clust_state(clust_state, env)
+                shiny::req(st$stab_obj, st$stab_obj$structure_list)
+                clustering_options <- names(st$stab_obj$structure_list)
+                shiny::updateRadioButtons(
+                    session = session,
+                    inputId = "radio_cluster_method",
+                    choices = clustering_options,
+                    selected = clustering_options[1]
+                )
+            })
+
+            shiny::observe({
+                st <- resolve_clust_state(clust_state, env)
+                shiny::req(input$radio_cluster_method, st$stab_obj, st$stab_obj$structure_list)
+                k_values <- st$stab_obj$structure_list[[input$radio_cluster_method]]
+                shiny::req(length(k_values) > 0L)
                 shinyWidgets::updatePickerInput(
                     session = session,
                     inputId = "select_n_clusters",
                     choices = k_values,
                     selected = k_values
                 )
-            }) %>% shiny::bindEvent(input$radio_cluster_method)
+            }) %>% shiny::bindEvent(input$radio_cluster_method, resolve_clust_state(clust_state, env))
 
 
-            user_choice <- shiny::reactive(
-                list(
-                    method_name = input$radio_cluster_method,
-                    n_clusters = input$select_n_clusters
-                )
-            ) %>% shiny::bindEvent(input$fix_cluster_button)
+            confirm_version <- shiny::reactiveVal(0L)
+            user_choice <- shiny::reactiveVal(NULL)
 
             shiny::observe({
-                shiny::req(input$select_n_clusters)
+                st <- resolve_clust_state(clust_state, env)
+                shiny::req(
+                    st$stab_obj,
+                    st$stab_obj$structure_list,
+                    input$radio_cluster_method,
+                    input$select_n_clusters
+                )
                 chosen_method <- input$radio_cluster_method
-                n_clusters <- as.character(input$select_n_clusters)
+                shiny::req(chosen_method %in% names(st$stab_obj$structure_list))
+                valid_k <- as.character(st$stab_obj$structure_list[[chosen_method]])
+                n_clusters <- intersect(as.character(input$select_n_clusters), valid_k)
+                shiny::req(length(n_clusters) > 0L)
 
-                current_mtd_df <- pkg_env$metadata_temp()
-                current_mtd_unique <- pkg_env$metadata_unique_temp()
+                current_mtd_df <- env$metadata_temp()
+                current_mtd_unique <- env$metadata_unique_temp()
 
                 for (mtd_col in names(current_mtd_unique)) {
                     is_cluster <- stringr::str_detect(mtd_col, "^stable_[0-9]+_clusters")
@@ -355,9 +381,12 @@ server_graph_clustering_choice <- function(id, parent_session) {
                     current_mtd_df[, paste0("ecc_", k_val, "_clusters")] <- NULL
                 }
 
+                ftype <- if (!is.null(st$ftype)) st$ftype else env$feature_type
+                fsize <- if (!is.null(st$fsize)) st$fsize else env$feature_size
+
                 mb_path <- paste(
-                    pkg_env$feature_type,
-                    pkg_env$feature_size,
+                    ftype,
+                    fsize,
                     "clustering_stability",
                     "split_by_k",
                     "mbs",
@@ -367,8 +396,8 @@ server_graph_clustering_choice <- function(id, parent_session) {
                 mbs <- rhdf5::h5read("stability.h5", mb_path)
 
                 ecc_path <- paste(
-                    pkg_env$feature_type,
-                    pkg_env$feature_size,
+                    ftype,
+                    fsize,
                     "clustering_stability",
                     "split_by_k",
                     "ecc",
@@ -377,8 +406,8 @@ server_graph_clustering_choice <- function(id, parent_session) {
                 eccs <- rhdf5::h5read("stability.h5", ecc_path)
 
                 ecc_path <- paste(
-                    pkg_env$feature_type,
-                    pkg_env$feature_size,
+                    ftype,
+                    fsize,
                     "clustering_stability",
                     "split_by_k",
                     "ecc_order",
@@ -403,8 +432,21 @@ server_graph_clustering_choice <- function(id, parent_session) {
                     current_mtd_unique[[new_mtd_name_stable]] <- as.character(seq_len(k_val))
                 }
 
-                pkg_env$metadata_temp(current_mtd_df)
-                pkg_env$metadata_unique_temp(current_mtd_unique)
+                ver <- confirm_version() + 1L
+                confirm_version(ver)
+                confirmed <- list(
+                    chosen_feature_type = ftype,
+                    chosen_set_size = fsize,
+                    method_name = chosen_method,
+                    n_clusters = n_clusters,
+                    version = ver
+                )
+                env$metadata_temp(current_mtd_df)
+                env$metadata_unique_temp(current_mtd_unique)
+                user_choice(confirmed)
+                if (is.function(env$confirmed_clustering_rv)) {
+                    env$confirmed_clustering_rv(confirmed)
+                }
                 shiny::showTab("tabset_id", "Comparison", select = TRUE, session = parent_session)
             }) %>% shiny::bindEvent(input$fix_cluster_button, ignoreInit = TRUE)
 
@@ -415,16 +457,17 @@ server_graph_clustering_choice <- function(id, parent_session) {
     )
 }
 
-server_graph_clustering_per_value_boxplot <- function(id) {
+server_graph_clustering_per_value_boxplot <- function(id, clust_state = NULL) {
     shiny::moduleServer(
         id,
         function(input, output, session) {
+            env <- get_session_env(session)
             plt_height <- shiny::reactive(
-                floor(pkg_env$height_ratio * pkg_env$dimension()[2])
+                floor(env$height_ratio * env$dimension()[2])
             )
 
             plt_width <- shiny::reactive(
-                pkg_env$dimension()[1]
+                env$dimension()[1]
             )
 
             output$boxplot_per_res <- shiny::renderPlot(
@@ -432,8 +475,9 @@ server_graph_clustering_per_value_boxplot <- function(id) {
                     plt_height()
                 },
                 {
-                    shiny::req(pkg_env$current_tab == "Graph Clustering")
-                    ecc_list <- pkg_env$stab_obj$ecc_by_res
+                    st <- resolve_clust_state(clust_state, env)
+                    shiny::req(st$stab_obj, st$stab_obj$ecc_by_res)
+                    ecc_list <- st$stab_obj$ecc_by_res
                     split_names <- lapply(names(ecc_list), function(x) {
                         strsplit(x, ";")[[1]]
                     })
@@ -465,9 +509,9 @@ server_graph_clustering_per_value_boxplot <- function(id) {
                     plt_height()
                 },
                 {
-                    # NOTE you need this check becuasee of the `suspendWhenHidden` option
-                    shiny::req(pkg_env$current_tab == "Graph Clustering")
-                    ecc_list <- pkg_env$stab_obj$ecc_by_k
+                    st <- resolve_clust_state(clust_state, env)
+                    shiny::req(st$stab_obj, st$stab_obj$ecc_by_k)
+                    ecc_list <- st$stab_obj$ecc_by_k
                     split_names <- lapply(names(ecc_list), function(x) {
                         strsplit(x, ";")[[1]]
                     })
@@ -503,9 +547,11 @@ server_graph_clustering_per_value_boxplot <- function(id) {
                     paste0(input$filename_boxplot_vary, ".", tolower(input$filetype_boxplot_vary))
                 },
                 content = function(file) {
-                    shiny::req(pkg_env$current_tab == "Graph Clustering")
+                    st <- resolve_clust_state(clust_state, env)
+                    shiny::req(st$stab_obj)
                     var_value <- ifelse(strsplit(input$boxplot_tabset, " ")[[1]][3] == "k", "k", "res")
-                    ecc_list <- pkg_env$stab_obj[[paste0("ecc_by_", var_value)]]
+                    ecc_list <- st$stab_obj[[paste0("ecc_by_", var_value)]]
+                    shiny::req(ecc_list)
                     split_names <- lapply(names(ecc_list), function(x) {
                         strsplit(x, ";")[[1]]
                     })
@@ -517,24 +563,27 @@ server_graph_clustering_per_value_boxplot <- function(id) {
                     })
 
 
-                    filetypes[[input$filetype_boxplot_vary]](file, width = input$width_boxplot_vary, height = input$height_boxplot_vary)
-
-                    grouped_boxplot_list(
-                        groups_list = ecc_list,
-                        groups_values = cl_method,
-                        x_values = k_or_res_values,
-                        plt_height = input$height_boxplot_vary * ppi,
-                        plt_width = input$width_boxplot_vary * ppi,
-                        display_legend = TRUE, # FIXME fix this (works atm)
-                        xlab_text = var_value,
-                        boxplot_width = input$boxplot_width,
-                        space_inter = input$space_inter_groups,
-                        space_intra = input$space_intra_groups,
-                        text_size = input$text_size
+                    with_plot_device(
+                        filetypes[[input$filetype_boxplot_vary]],
+                        file,
+                        width = input$width_boxplot_vary,
+                        height = input$height_boxplot_vary,
+                        {
+                            grouped_boxplot_list(
+                                groups_list = ecc_list,
+                                groups_values = cl_method,
+                                x_values = k_or_res_values,
+                                plt_height = input$height_boxplot_vary * ppi,
+                                plt_width = input$width_boxplot_vary * ppi,
+                                display_legend = TRUE,
+                                xlab_text = var_value,
+                                boxplot_width = input$boxplot_width,
+                                space_inter = input$space_inter_groups,
+                                space_intra = input$space_intra_groups,
+                                text_size = input$text_size
+                            )
+                        }
                     )
-
-
-                    grDevices::dev.off()
                 }
             )
 
@@ -543,32 +592,32 @@ server_graph_clustering_per_value_boxplot <- function(id) {
     )
 }
 
-server_graph_clustering_overall_boxplot <- function(id) {
+server_graph_clustering_overall_boxplot <- function(id, clust_state = NULL) {
     shiny::moduleServer(
         id,
         function(input, output, session) {
+            env <- get_session_env(session)
             plt_height <- shiny::reactive(
-                floor(pkg_env$height_ratio * pkg_env$dimension()[2])
+                floor(env$height_ratio * env$dimension()[2])
             )
 
             plt_width <- shiny::reactive(
-                pkg_env$dimension()[1]
+                env$dimension()[1]
             )
 
             output$boxplot_overall_resolution <- shiny::renderPlot(
                 height = function() {
-                    floor(min(pkg_env$height_ratio * pkg_env$dimension()[2], pkg_env$dimension()[1] / 2))
+                    floor(min(env$height_ratio * env$dimension()[2], env$dimension()[1] / 2))
                 },
                 {
-                    ftype <- pkg_env$lock_stable$feature_set
-                    fsize <- pkg_env$lock_stable$n_features
-
+                    st <- resolve_clust_state(clust_state, env)
+                    shiny::req(st$stab_obj, st$stab_obj$summary_res)
                     axis_size <- input$axis_size
                     title_size <- input$title_size
                     boxplot_width <- input$boxplot_width
 
                     grouped_boxplot_dataframe(
-                        dataframe = pkg_env$stab_obj$summary_res,
+                        dataframe = st$stab_obj$summary_res,
                         y_column = "ecc",
                         x_column = "cl_method",
                         plt_height = plt_height() - 1,
@@ -583,15 +632,17 @@ server_graph_clustering_overall_boxplot <- function(id) {
 
             output$boxplot_overall_k <- shiny::renderPlot(
                 height = function() {
-                    floor(min(pkg_env$height_ratio * pkg_env$dimension()[2], pkg_env$dimension()[1] / 2))
+                    floor(min(env$height_ratio * env$dimension()[2], env$dimension()[1] / 2))
                 },
                 {
+                    st <- resolve_clust_state(clust_state, env)
+                    shiny::req(st$stab_obj, st$stab_obj$summary_k)
                     axis_size <- input$axis_size
                     title_size <- input$title_size
                     boxplot_width <- input$boxplot_width
 
                     grouped_boxplot_dataframe(
-                        dataframe = pkg_env$stab_obj$summary_k, 
+                        dataframe = st$stab_obj$summary_k,
                         y_column = "ecc",
                         x_column = "cl_method",
                         plt_height = plt_height() - 1,
@@ -610,24 +661,31 @@ server_graph_clustering_overall_boxplot <- function(id) {
                     paste0(input$filename_boxplot_overall_resolution, ".", tolower(input$filetype_boxplot_overall_resolution))
                 },
                 content = function(file) {
-                    filetypes[[input$filetype_boxplot_overall_resolution]](file, width = input$width_boxplot_overall_resolution, height = input$height_boxplot_overall_resolution)
+                    st <- resolve_clust_state(clust_state, env)
+                    shiny::req(st$stab_obj, st$stab_obj$summary_res)
+                    with_plot_device(
+                        filetypes[[input$filetype_boxplot_overall_resolution]],
+                        file,
+                        width = input$width_boxplot_overall_resolution,
+                        height = input$height_boxplot_overall_resolution,
+                        {
+                            axis_size <- input$axis_size
+                            title_size <- input$title_size
+                            boxplot_width <- input$boxplot_width
 
-                    axis_size <- input$axis_size
-                    title_size <- input$title_size
-                    boxplot_width <- input$boxplot_width
-
-                    grouped_boxplot_dataframe(
-                        dataframe = pkg_env$stab_obj$summary_res,
-                        y_column = "ecc",
-                        x_column = "cl_method",
-                        plt_height = input$height_boxplot_overall_resolution * ppi,
-                        plt_width = input$width_boxplot_overall_resolution * ppi,
-                        plot_title = "Stability by resolution",
-                        axis_size = axis_size,
-                        title_size = title_size,
-                        boxplot_width = boxplot_width
+                            grouped_boxplot_dataframe(
+                                dataframe = st$stab_obj$summary_res,
+                                y_column = "ecc",
+                                x_column = "cl_method",
+                                plt_height = input$height_boxplot_overall_resolution * ppi,
+                                plt_width = input$width_boxplot_overall_resolution * ppi,
+                                plot_title = "Stability by resolution",
+                                axis_size = axis_size,
+                                title_size = title_size,
+                                boxplot_width = boxplot_width
+                            )
+                        }
                     )
-                    grDevices::dev.off()
                 }
             )
 
@@ -637,24 +695,31 @@ server_graph_clustering_overall_boxplot <- function(id) {
                     paste0(input$filename_boxplot_overall_k, ".", tolower(input$filetype_boxplot_overall_k))
                 },
                 content = function(file) {
-                    filetypes[[input$filetype_boxplot_overall_k]](file, width = input$width_boxplot_overall_k, height = input$height_boxplot_overall_k)
+                    st <- resolve_clust_state(clust_state, env)
+                    shiny::req(st$stab_obj, st$stab_obj$summary_k)
+                    with_plot_device(
+                        filetypes[[input$filetype_boxplot_overall_k]],
+                        file,
+                        width = input$width_boxplot_overall_k,
+                        height = input$height_boxplot_overall_k,
+                        {
+                            axis_size <- input$axis_size
+                            title_size <- input$title_size
+                            boxplot_width <- input$boxplot_width
 
-                    axis_size <- input$axis_size
-                    title_size <- input$title_size
-                    boxplot_width <- input$boxplot_width
-
-                    grouped_boxplot_dataframe(
-                        dataframe = pkg_env$stab_obj$summary_k,
-                        y_column = "ecc",
-                        x_column = "cl_method",
-                        plt_height = input$height_boxplot_overall_k * ppi,
-                        plt_width = input$width_boxplot_overall_k * ppi,
-                        plot_title = "Stability by k",
-                        axis_size = axis_size,
-                        title_size = title_size,
-                        boxplot_width = boxplot_width
+                            grouped_boxplot_dataframe(
+                                dataframe = st$stab_obj$summary_k,
+                                y_column = "ecc",
+                                x_column = "cl_method",
+                                plt_height = input$height_boxplot_overall_k * ppi,
+                                plt_width = input$width_boxplot_overall_k * ppi,
+                                plot_title = "Stability by k",
+                                axis_size = axis_size,
+                                title_size = title_size,
+                                boxplot_width = boxplot_width
+                            )
+                        }
                     )
-                    grDevices::dev.off()
                 }
             )
 
@@ -663,33 +728,44 @@ server_graph_clustering_overall_boxplot <- function(id) {
     )
 }
 
-server_graph_clustering_per_value_umap <- function(id) {
+server_graph_clustering_per_value_umap <- function(id, clust_state = NULL) {
     shiny::moduleServer(
         id,
         function(input, output, session) {
+            env <- get_session_env(session)
             changed_method <- shiny::reactiveVal(FALSE)
             changed_k <- shiny::reactiveVal(FALSE)
             k_legend_height <- shiny::reactiveVal(0)
             ecc_legend_height <- shiny::reactiveVal(0)
 
-            shiny::updateSelectInput(
-                session = session,
-                inputId = "select_method",
-                choices = names(pkg_env$stab_obj$structure_list),
-                selected = names(pkg_env$stab_obj$structure_list)[1],
-            )
+            shiny::observe({
+                st <- resolve_clust_state(clust_state, env)
+                shiny::req(st$stab_obj, st$stab_obj$structure_list)
+                methods <- names(st$stab_obj$structure_list)
+                changed_method(TRUE)
+                changed_k(TRUE)
+                shiny::updateSelectInput(
+                    session = session,
+                    inputId = "select_method",
+                    choices = methods,
+                    selected = methods[1]
+                )
+            })
 
             shiny::observe({
-                shiny::req(input$select_method != "")
+                st <- resolve_clust_state(clust_state, env)
+                shiny::req(input$select_method != "", st$stab_obj, st$stab_obj$structure_list)
+                k_choices <- st$stab_obj$structure_list[[input$select_method]]
+                shiny::req(length(k_choices) > 0L)
                 changed_method(TRUE)
                 changed_k(TRUE)
                 shiny::updateSelectInput(
                     session = session,
                     inputId = "select_k",
-                    choices = pkg_env$stab_obj$structure_list[[input$select_method]],
-                    selected = pkg_env$stab_obj$structure_list[[input$select_method]][1]
+                    choices = k_choices,
+                    selected = k_choices[1]
                 )
-            }) %>% shiny::bindEvent(input$select_method)
+            }) %>% shiny::bindEvent(input$select_method, resolve_clust_state(clust_state, env))
 
             shiny::observe({
                 changed_method()
@@ -708,7 +784,7 @@ server_graph_clustering_per_value_umap <- function(id) {
             })
 
             plt_height <- shiny::reactive(
-                floor(min(pkg_env$height_ratio * pkg_env$dimension()[2], pkg_env$dimension()[1] * 0.5))
+                floor(min(env$height_ratio * env$dimension()[2], env$dimension()[1] * 0.5))
             )
 
 
@@ -721,6 +797,7 @@ server_graph_clustering_per_value_umap <- function(id) {
                     plt_height()
                 },
                 {
+                    st <- resolve_clust_state(clust_state, env)
                     input$select_clusters
                     input$clustering_umap_labels
                     input$clustering_umap_text_size
@@ -734,9 +811,9 @@ server_graph_clustering_per_value_umap <- function(id) {
                     plt_height()
 
                     shiny::isolate({
-                        shiny::req(input$select_method != "", cancelOutput = TRUE)
+                        shiny::req(st$stab_obj, st$stable_config, input$select_method != "", cancelOutput = TRUE)
                         if (changed_method()) {
-                            shiny::req(input$select_k != "", input$select_k == pkg_env$stab_obj$structure_list[[input$select_method]][1], cancelOutput = TRUE)
+                            shiny::req(input$select_k != "", input$select_k == st$stab_obj$structure_list[[input$select_method]][1], cancelOutput = TRUE)
                             changed_method(FALSE)
                         }
                         unique_values <- as.character(seq_len(as.integer(input$select_k)))
@@ -777,10 +854,10 @@ server_graph_clustering_per_value_umap <- function(id) {
                         k_legend_height(text_height)
 
                         color_plot2(
-                            embedding = pkg_env$stab_obj$umap,
+                            embedding = st$stab_obj$umap,
                             color_info = factor(rhdf5::h5read("stability.h5", paste(
-                                pkg_env$lock_stable$feature_set,
-                                pkg_env$lock_stable$n_features,
+                                st$stable_config$feature_set,
+                                st$stable_config$n_features,
                                 "clustering_stability",
                                 "split_by_k",
                                 "mbs",
@@ -788,7 +865,7 @@ server_graph_clustering_per_value_umap <- function(id) {
                                 input$select_k,
                                 sep = "/"
                             ))),
-                            color_values = pkg_env$discrete_colors[[as.character(input$select_k)]],
+                            color_values = get_discrete_colours(as.integer(input$select_k), env),
                             unique_values = seq_len(as.integer(input$select_k)),
                             plt_height = plt_height(),
                             plt_width = plt_height(),
@@ -833,7 +910,7 @@ server_graph_clustering_per_value_umap <- function(id) {
 
                             only_legend_plot(
                                 unique_values = unique_values,
-                                color_values = pkg_env$discrete_colors[[as.character(input$select_k)]][as.integer(unique_values)],
+                                color_values = get_discrete_colours(as.integer(input$select_k), env)[as.integer(unique_values)],
                                 color_info = NULL,
                                 plt_width = plt_height(),
                                 text_size = input$clustering_umap_legend_size
@@ -851,6 +928,7 @@ server_graph_clustering_per_value_umap <- function(id) {
                     plt_height()
                 },
                 {
+                    st <- resolve_clust_state(clust_state, env)
                     input$select_clusters
                     input$clustering_umap_labels
                     input$clustering_umap_axis_size
@@ -864,9 +942,9 @@ server_graph_clustering_per_value_umap <- function(id) {
                     plt_height()
 
                     shiny::isolate({
-                        shiny::req(input$select_method != "", cancelOutput = TRUE)
+                        shiny::req(st$stab_obj, st$stable_config, input$select_method != "", cancelOutput = TRUE)
                         if (changed_method()) {
-                            shiny::req(input$select_k != "", input$select_k == pkg_env$stab_obj$structure_list[[input$select_method]][1], cancelOutput = TRUE)
+                            shiny::req(input$select_k != "", input$select_k == st$stab_obj$structure_list[[input$select_method]][1], cancelOutput = TRUE)
                         }
                         unique_values <- as.character(seq_len(as.integer(input$select_k)))
 
@@ -888,10 +966,10 @@ server_graph_clustering_per_value_umap <- function(id) {
                         ecc_legend_height(text_height * ppi)
 
                         color_plot2(
-                            embedding = pkg_env$stab_obj$umap,
+                            embedding = st$stab_obj$umap,
                             color_info = rhdf5::h5read("stability.h5", paste(
-                                pkg_env$lock_stable$feature_set,
-                                pkg_env$lock_stable$n_features,
+                                st$stable_config$feature_set,
+                                st$stable_config$n_features,
                                 "clustering_stability",
                                 "split_by_k",
                                 "ecc",
@@ -899,8 +977,8 @@ server_graph_clustering_per_value_umap <- function(id) {
                                 sep = "/"
                             ))[
                                 rhdf5::h5read("stability.h5", paste(
-                                    pkg_env$lock_stable$feature_set,
-                                    pkg_env$lock_stable$n_features,
+                                    st$stable_config$feature_set,
+                                    st$stable_config$n_features,
                                     "clustering_stability",
                                     "split_by_k",
                                     "ecc_order",
@@ -936,6 +1014,7 @@ server_graph_clustering_per_value_umap <- function(id) {
                         plt_height()
                     },
                     {
+                        st <- resolve_clust_state(clust_state, env)
                         input$select_k
                         input$select_method
                         input$select_clusters
@@ -944,6 +1023,7 @@ server_graph_clustering_per_value_umap <- function(id) {
                         plt_height()
 
                         shiny::isolate({
+                            shiny::req(st$stable_config)
                             unique_values <- as.character(seq_len(as.integer(input$select_k)))
 
                             if (!is.null(input$select_clusters)) {
@@ -955,8 +1035,8 @@ server_graph_clustering_per_value_umap <- function(id) {
                                 unique_values = NULL,
                                 color_values = NULL,
                                 color_info = rhdf5::h5read("stability.h5", paste(
-                                    pkg_env$lock_stable$feature_set,
-                                    pkg_env$lock_stable$n_features,
+                                    st$stable_config$feature_set,
+                                    st$stable_config$n_features,
                                     "clustering_stability",
                                     "split_by_k",
                                     "ecc",
@@ -964,8 +1044,8 @@ server_graph_clustering_per_value_umap <- function(id) {
                                     sep = "/"
                                 ))[
                                     rhdf5::h5read("stability.h5", paste(
-                                        pkg_env$lock_stable$feature_set,
-                                        pkg_env$lock_stable$n_features,
+                                        st$stable_config$feature_set,
+                                        st$stable_config$n_features,
                                         "clustering_stability",
                                         "split_by_k",
                                         "ecc_order",
@@ -985,53 +1065,61 @@ server_graph_clustering_per_value_umap <- function(id) {
     )
 }
 
-server_graph_clustering_k_stab <- function(id) {
+server_graph_clustering_k_stab <- function(id, clust_state = NULL) {
     shiny::moduleServer(
         id,
         function(input, output, session) {
-            shiny::updateSliderInput(
-                session = session,
-                inputId = "k_occ_thresh",
-                max = max(pkg_env$stab_obj$summary_k$total_freq),
-                min = min(pkg_env$stab_obj$summary_k$total_freq) - 1,
-                step = 1
-            )
+            env <- get_session_env(session)
 
-            shiny::updateSliderInput(
-                session = session,
-                inputId = "k_nparts_thresh",
-                max = max(pkg_env$stab_obj$summary_k$n_partitions) + 1,
-                min = min(pkg_env$stab_obj$summary_k$n_partitions),
-                value = max(pkg_env$stab_obj$summary_k$n_partitions) + 1,
-                step = 1
-            )
+            shiny::observe({
+                st <- resolve_clust_state(clust_state, env)
+                shiny::req(st$stab_obj, st$stab_obj$summary_k)
+                shiny::updateSliderInput(
+                    session = session,
+                    inputId = "k_occ_thresh",
+                    max = max(st$stab_obj$summary_k$total_freq),
+                    min = min(st$stab_obj$summary_k$total_freq) - 1,
+                    step = 1
+                )
 
-            shiny::updateCheckboxGroupInput(
-                session = session,
-                inputId = "k_select_groups",
-                choices = unique(pkg_env$stab_obj$summary_k$cl_method),
-                selected = unique(pkg_env$stab_obj$summary_k$cl_method)
-            )
+                shiny::updateSliderInput(
+                    session = session,
+                    inputId = "k_nparts_thresh",
+                    max = max(st$stab_obj$summary_k$n_partitions) + 1,
+                    min = min(st$stab_obj$summary_k$n_partitions),
+                    value = max(st$stab_obj$summary_k$n_partitions) + 1,
+                    step = 1
+                )
 
-            shiny::updateCheckboxGroupInput(
-                session = session,
-                inputId = "res_select_groups",
-                choices = unique(pkg_env$stab_obj$summary_k$cl_method),
-                selected = unique(pkg_env$stab_obj$summary_k$cl_method)
-            )
+                shiny::updateCheckboxGroupInput(
+                    session = session,
+                    inputId = "k_select_groups",
+                    choices = unique(st$stab_obj$summary_k$cl_method),
+                    selected = unique(st$stab_obj$summary_k$cl_method)
+                )
+
+                shiny::updateCheckboxGroupInput(
+                    session = session,
+                    inputId = "res_select_groups",
+                    choices = unique(st$stab_obj$summary_k$cl_method),
+                    selected = unique(st$stab_obj$summary_k$cl_method)
+                )
+            })
 
             plt_height <- shiny::reactive(
-                floor(pkg_env$height_ratio * pkg_env$dimension()[2])
+                floor(env$height_ratio * env$dimension()[2])
             )
 
             plt_width <- shiny::reactive(
-                pkg_env$dimension()[1]
+                env$dimension()[1]
             )
 
             output$k_resolution <- shiny::renderPlot(
                 {
+                    st <- resolve_clust_state(clust_state, env)
+                    shiny::req(st$stab_obj, st$stab_obj$summary_res)
                     shiny_plot_k_res(
-                        summary_df = pkg_env$stab_obj$summary_res,
+                        summary_df = st$stab_obj$summary_res,
                         distance_factor = input$res_distance_factor,
                         filtered_cl_methods = input$res_select_groups,
                         text_size = input$res_text_size,
@@ -1045,9 +1133,10 @@ server_graph_clustering_k_stab <- function(id) {
 
             output$k_stability <- shiny::renderPlot(
                 {
-                    shiny::req(input$k_nparts_thresh > 0, input$k_select_groups)
+                    st <- resolve_clust_state(clust_state, env)
+                    shiny::req(st$stab_obj, st$stab_obj$summary_k, input$k_nparts_thresh > 0, input$k_select_groups)
                     shiny_plot_k_n_partitions(
-                        summary_df = pkg_env$stab_obj$summary_k,
+                        summary_df = st$stab_obj$summary_k,
                         distance_factor = input$k_distance_factor,
                         filtered_cl_methods = input$k_select_groups,
                         text_size = input$k_text_size,
@@ -1069,23 +1158,28 @@ server_graph_clustering_k_stab <- function(id) {
                     paste0(input$filename_k_stability, ".", tolower(input$filetype_k_stability))
                 },
                 content = function(file) {
-                    shiny::req(input$k_nparts_thresh > 0, input$k_select_groups)
-                    filetypes[[input$filetype_k_stability]](file, width = input$width_k_stability, height = input$height_k_stability)
-
-                    shiny_plot_k_n_partitions(
-                        summary_df = pkg_env$stab_obj$summary_k,
-                        distance_factor = input$k_distance_factor,
-                        filtered_cl_methods = input$k_select_groups,
-                        text_size = input$k_text_size,
-                        pt_size_range = input$k_point_range,
-                        threshold_ecc = input$k_ecc_thresh,
-                        threshold_occurences = input$k_occ_thresh,
-                        threshold_nparts = input$k_nparts_thresh,
-                        plt_height = input$height_k_stability * ppi,
-                        display_legend = TRUE
+                    st <- resolve_clust_state(clust_state, env)
+                    shiny::req(st$stab_obj, st$stab_obj$summary_k, input$k_nparts_thresh > 0, input$k_select_groups)
+                    with_plot_device(
+                        filetypes[[input$filetype_k_stability]],
+                        file,
+                        width = input$width_k_stability,
+                        height = input$height_k_stability,
+                        {
+                            shiny_plot_k_n_partitions(
+                                summary_df = st$stab_obj$summary_k,
+                                distance_factor = input$k_distance_factor,
+                                filtered_cl_methods = input$k_select_groups,
+                                text_size = input$k_text_size,
+                                pt_size_range = input$k_point_range,
+                                threshold_ecc = input$k_ecc_thresh,
+                                threshold_occurences = input$k_occ_thresh,
+                                threshold_nparts = input$k_nparts_thresh,
+                                plt_height = input$height_k_stability * ppi,
+                                display_legend = TRUE
+                            )
+                        }
                     )
-
-                    grDevices::dev.off()
                 }
             )
 
@@ -1094,18 +1188,23 @@ server_graph_clustering_k_stab <- function(id) {
                     paste0(input$filename_k_resolution, ".", tolower(input$filetype_k_resolution))
                 },
                 content = function(file) {
-                    shiny::req(input$res_distance_factor > 0, input$res_select_groups)
-                    filetypes[[input$filetype_k_resolution]](file, width = input$width_k_resolution, height = input$height_k_resolution)
-
-                    shiny_plot_k_res(
-                        summary_df = pkg_env$stab_obj$summary_res,
-                        distance_factor = input$res_distance_factor,
-                        filtered_cl_methods = input$res_select_groups,
-                        text_size = input$res_text_size,
-                        pt_size_range = input$res_point_range
+                    st <- resolve_clust_state(clust_state, env)
+                    shiny::req(st$stab_obj, st$stab_obj$summary_res, input$res_distance_factor > 0, input$res_select_groups)
+                    with_plot_device(
+                        filetypes[[input$filetype_k_resolution]],
+                        file,
+                        width = input$width_k_resolution,
+                        height = input$height_k_resolution,
+                        {
+                            shiny_plot_k_res(
+                                summary_df = st$stab_obj$summary_res,
+                                distance_factor = input$res_distance_factor,
+                                filtered_cl_methods = input$res_select_groups,
+                                text_size = input$res_text_size,
+                                pt_size_range = input$res_point_range
+                            )
+                        }
                     )
-
-                    grDevices::dev.off()
                 }
             )
 
@@ -1131,46 +1230,61 @@ server_graph_clustering_k_stab <- function(id) {
 #'
 #' @export
 server_graph_clustering <- function(id, feature_choice, parent_session) {
+    require_optional_packages(c("shiny", "shinyWidgets", "shinyjs", "rhdf5"), "server_graph_clustering()")
     shiny::moduleServer(
         id,
         function(input, output, session) {
-            isolated_fchoice <- shiny::isolate(feature_choice())
-            ftype <- isolated_fchoice$chosen_feature_type
-            fsize <- isolated_fchoice$chosen_set_size
+            env <- get_session_env(session)
 
-            print(paste(Sys.time(), "Loading the stability object"))
-            if (exists("stable_config")) {
-                stable_config <- NULL
-            }
-            add_env_variable("stab_obj", list(
-                ecc_by_k = rhdf5::h5read("stability.h5", paste(ftype, fsize, "clustering_stability", "split_by_k", "ecc", sep = "/")),
-                ecc_by_res = rhdf5::h5read("stability.h5", paste(ftype, fsize, "clustering_stability", "split_by_resolution", "ecc", sep = "/")),
-                structure_list = rhdf5::h5read("stability.h5", paste(ftype, fsize, "clustering_stability", "split_by_k", "structure_list", sep = "/")),
-                summary_k = rhdf5::h5read("stability.h5", paste(ftype, fsize, "clustering_stability", "split_by_k", "summary", sep = "/")),
-                summary_res = rhdf5::h5read("stability.h5", paste(ftype, fsize, "clustering_stability", "split_by_resolution", "summary", sep = "/")),
-                umap = rhdf5::h5read("stability.h5", paste(ftype, fsize, "umap", sep = "/"))
-            ))
-            stable_config <- rhdf5::h5read("stability.h5", paste(ftype, fsize, "stable_config", sep = "/"))
-            add_env_variable("lock_choice", shiny::reactive(input$"cluster_method_choice-radio_cluster_method"))
-            add_env_variable("lock_k", shiny::reactive(input$"per_value_umap-select_k"))
-            add_env_variable("lock_stable", stable_config)
-            add_env_variable("current_tab", "Graph Clustering")
-            print(paste(Sys.time(), "Finished loading"))
+            clust_state <- shiny::reactive({
+                fc <- eval_reactive_input(feature_choice)
+                shiny::req(fc, !is.null(fc$chosen_feature_type), !is.null(fc$chosen_set_size))
+                ftype <- fc$chosen_feature_type
+                fsize <- fc$chosen_set_size
+
+                print(paste(Sys.time(), "Loading the stability object"))
+                stab <- list(
+                    ecc_by_k = rhdf5::h5read("stability.h5", paste(ftype, fsize, "clustering_stability", "split_by_k", "ecc", sep = "/")),
+                    ecc_by_res = rhdf5::h5read("stability.h5", paste(ftype, fsize, "clustering_stability", "split_by_resolution", "ecc", sep = "/")),
+                    structure_list = rhdf5::h5read("stability.h5", paste(ftype, fsize, "clustering_stability", "split_by_k", "structure_list", sep = "/")),
+                    summary_k = rhdf5::h5read("stability.h5", paste(ftype, fsize, "clustering_stability", "split_by_k", "summary", sep = "/")),
+                    summary_res = rhdf5::h5read("stability.h5", paste(ftype, fsize, "clustering_stability", "split_by_resolution", "summary", sep = "/")),
+                    umap = rhdf5::h5read("stability.h5", paste(ftype, fsize, "umap", sep = "/"))
+                )
+                stable_config <- rhdf5::h5read("stability.h5", paste(ftype, fsize, "stable_config", sep = "/"))
+                env$stab_obj_graph_clust <- stab
+                env$lock_stable <- stable_config
+                env$feature_type <- ftype
+                env$feature_size <- fsize
+                print(paste(Sys.time(), "Finished loading"))
+
+                list(
+                    stab_obj = stab,
+                    stable_config = stable_config,
+                    ftype = ftype,
+                    fsize = fsize
+                )
+            })
+
+            add_env_variable("lock_choice", shiny::reactive(input$"cluster_method_choice-radio_cluster_method"), session)
+            add_env_variable("lock_k", shiny::reactive(input$"per_value_umap-select_k"), session)
 
             shiny::observe(
                 shinyjs::enable("show_config")
             ) %>% shiny::bindEvent(input$"cluster_method_choice-radio_cluster_method", ignoreInit = TRUE, once = TRUE)
 
-            clustering_choice <- server_graph_clustering_choice("cluster_method_choice", parent_session)
+            clustering_choice <- server_graph_clustering_choice("cluster_method_choice", parent_session, clust_state)
 
-            server_graph_clustering_per_value_umap("per_value_umap")
-            server_graph_clustering_per_value_boxplot("per_value_boxplot")
-            server_graph_clustering_overall_boxplot("overall_boxplot")
-            server_graph_clustering_k_stab("k_stab")
+            server_graph_clustering_per_value_umap("per_value_umap", clust_state)
+            server_graph_clustering_per_value_boxplot("per_value_boxplot", clust_state)
+            server_graph_clustering_overall_boxplot("overall_boxplot", clust_state)
+            server_graph_clustering_k_stab("k_stab", clust_state)
 
             shiny::observe({
+                st <- clust_state()
+                shiny::req(st$stable_config)
                 shiny::showModal(
-                    stable_config_info(stable_config),
+                    stable_config_info(st$stable_config),
                     session = session
                 )
             }) %>% shiny::bindEvent(input$show_config, ignoreInit = TRUE)
@@ -1234,7 +1348,6 @@ shiny_ggplot_clustering_per_value_stability <- function(clust_object,
                                                         width = 0.2,
                                                         dodge_width = 0.3,
                                                         text_size = 5) {
-    print(Sys.time(), "Start shiny plot per value clust")
     value_type <- value_type[value_type %in% c("k", "resolution")]
     # TODO add empty boxplots for the missing values for k at least to help differentiate
 
@@ -1255,7 +1368,7 @@ shiny_ggplot_clustering_per_value_stability <- function(clust_object,
         })
     })
 
-    melted_df <- reshape2::melt(ecc_vals)
+    melted_df <- melt_named_list(ecc_vals)
     colnames(melted_df) <- c("ecc", value_type, "method")
     melted_df$method <- factor(melted_df$method)
     unique_vals <- stringr::str_sort(unique(melted_df[[value_type]]), numeric = TRUE)
@@ -1263,7 +1376,6 @@ shiny_ggplot_clustering_per_value_stability <- function(clust_object,
     lims <- lims - min(lims)
     melted_df[[value_type]] <- factor(melted_df[[value_type]], levels = unique_vals)
 
-    print(Sys.time(), "Stop shiny plot per value clust")
     ggplot2::ggplot(
         melted_df,
         ggplot2::aes(x = .data[[value_type]], y = .data$ecc, fill = .data$method)
@@ -1305,7 +1417,7 @@ shiny_ggplot_clustering_overall_stability <- function(clust_object,
         }
     )
 
-    melted_df <- reshape2::melt(ecc_vals)
+    melted_df <- melt_named_list(ecc_vals)
     colnames(melted_df) <- c("ecc", value_type, "method")
     melted_df$method <- factor(melted_df$method)
     melted_df[[value_type]] <- factor(melted_df[[value_type]])
@@ -1372,11 +1484,12 @@ shiny_plot_clustering_per_value_stability <- function(ecc_list,
     text_coords[count_diff + 1] <- mean(at_values[start_index:length(cl_method)])
 
 
+    env <- get_session_env()
     graphics::boxplot(
         ecc_list,
         outline = FALSE,
         at = at_values,
-        col = pkg_env$discrete_colors[[as.character(n_methods)]][cl_method],
+        col = get_discrete_colours(n_methods, env)[cl_method],
         boxwex = width * (n_methods + (space_intra_groups - 1) * (n_methods - 1)) / n_methods,
         xaxt = "n",
         xlab = NA,
@@ -1413,7 +1526,7 @@ shiny_plot_clustering_per_value_stability_old <- function(clust_object,
         })
     })
 
-    melted_df <- reshape2::melt(ecc_vals)
+    melted_df <- melt_named_list(ecc_vals)
     colnames(melted_df) <- c("ecc", "x_value", "method")
     melted_df$method <- factor(melted_df$method)
     unique_vals <- stringr::str_sort(unique(melted_df[["x_value"]]), numeric = TRUE)
@@ -1421,7 +1534,7 @@ shiny_plot_clustering_per_value_stability_old <- function(clust_object,
     lims <- lims - min(lims)
     melted_df[["x_value"]] <- factor(melted_df[["x_value"]], levels = unique_vals)
 
-    method_k_df <- reshape2::melt(lapply(clust_object, function(by_alg) {
+    method_k_df <- melt_named_list(lapply(clust_object, function(by_alg) {
         names(by_alg)
     })) %>% dplyr::arrange(.data$value)
     method_k_df$L1 <- as.numeric(factor(method_k_df$L1))
@@ -1445,7 +1558,8 @@ shiny_plot_clustering_per_value_stability_old <- function(clust_object,
     }
     middle_values <- at_values[seq(from = offset, by = max_levels, to = length(name_values))]
 
-    colorsi <- pkg_env$discrete_colors[[as.character(max_levels)]]
+    env <- get_session_env()
+    colorsi <- get_discrete_colours(max_levels, env)
 
 
     return({
@@ -1490,12 +1604,13 @@ shiny_plot_clustering_overall_stability <- function(clust_object,
         }
     )
 
-    melted_df <- reshape2::melt(ecc_vals)
+    melted_df <- melt_named_list(ecc_vals)
     colnames(melted_df) <- c("ecc", value_type, "method")
     melted_df$method <- factor(melted_df$method)
     melted_df[[value_type]] <- factor(melted_df[[value_type]])
 
-    colorsi <- pkg_env$discrete_colors[[as.character(nlevels(melted_df$method))]]
+    env <- get_session_env()
+    colorsi <- get_discrete_colours(nlevels(melted_df$method), env)
     return({
         graphics::boxplot(
             ecc ~ method,
@@ -1764,7 +1879,7 @@ shiny_ggplot_k_resolution_corresp <- function(clust_object,
                 as.integer(y$first_freq)
             })
         })
-        temp_appereances <- reshape2::melt(list_appereances)
+        temp_appereances <- melt_named_list(list_appereances)
         colnames(temp_appereances) <- c(
             "freq_partition",
             "number_clusters",
@@ -1868,7 +1983,7 @@ shiny_ggplot_k_n_partitions <- function(clust_object,
     for (i in seq_along(clust_object)) {
         partition_object <- clust_object[[i]]
 
-        unique_parts_temp <- reshape2::melt(lapply(partition_object, function(x) {
+        unique_parts_temp <- melt_named_list(lapply(partition_object, function(x) {
             as.integer(x$n_partitions)
         }))
         colnames(unique_parts_temp) <- c("n.partitions", "n.clusters")

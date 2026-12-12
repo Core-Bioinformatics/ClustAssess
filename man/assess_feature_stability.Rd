@@ -22,15 +22,16 @@ assess_feature_stability(
      if (control_blas) {
 
     RhpcBLASctl::blas_set_num_threads(foreach::getDoParWorkers())
-        on.exit(RhpcBLASctl::blas_set_num_threads(1), add = TRUE)
+
+    on.exit(RhpcBLASctl::blas_set_num_threads(1), add = TRUE)
      }
      embedding <-
     stats::prcomp(x = dt_mtx, rank. = actual_npcs)$x
-     rownames(embedding) <- rownames(dt_mtx)
-   
+     rownames(embedding) <-
+    rownames(dt_mtx)
      colnames(embedding) <- paste0("PC_", seq_len(ncol(embedding)))
-    
-    return(embedding)
+
+        return(embedding)
  },
   umap_arguments = list(),
   prune_value = -1,
@@ -91,9 +92,10 @@ edges with weight under the pruning value will be removed. If the value is
 
 \item{clustering_algorithm}{An index indicating which community detection
 algorithm will be used: Louvain (1), Louvain refined (2), SLM (3),
-Leiden with the \code{leiden} package (4, or 5 for a dense matrix) or Leiden
-with the \code{leidenbase} package (6). More details can be found in the
-Seurat's \code{FindClusters} function.}
+Leiden with the \code{leiden} package (4, or 5 for a dense matrix, deprecated),
+Leiden with the \code{leidenbase} package (6), or native C Leiden with
+\code{igraph::cluster_leiden()} (7). More details can be found in Seurat's
+\code{FindClusters} function.}
 
 \item{clustering_arguments}{A list containing the arguments that will be
 passed to the community detection algorithm, such as the number of iterations

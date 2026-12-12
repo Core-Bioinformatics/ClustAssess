@@ -35,45 +35,29 @@ Depends:
     R (>= 4.0.0),
     methods,
     stats
-Imports: 
+Imports:
     dplyr,
-    DT,
     fastcluster,
     foreach,
-    glue,
-    Gmedian,
     ggnewscale,
     ggplot2,
-    ggrastr,
-    ggrepel,
-    gprofiler2,
+    glue,
     igraph,
-    jsonlite,
-    leiden,
     Matrix (>= 1.5.0),
     matrixStats,
-    progress,
-    stringr,
     paletteer,
-    plotly,
-    qualpalr (>= 1.0.0),
+    progress,
     RANN,
-    reshape2,
     rlang,
     Seurat,
-    shiny,
-    shinyjs,
-    shinyLP,
-    shinyWidgets,
+    stringr,
     utils,
-    uwot,
-    vioplot,
-    zip
+    uwot
 Roxygen: list(markdown = TRUE)
-LinkingTo: 
+LinkingTo:
     Rcpp,
     RcppEigen
-Suggests: 
+Suggests:
     BiocManager,
     colourpicker,
     ComplexHeatmap,
@@ -81,10 +65,19 @@ Suggests:
     DelayedMatrixStats,
     devtools,
     doParallel,
+    DT,
+    ggrastr,
+    ggrepel,
+    Gmedian,
+    gprofiler2,
     irlba,
+    jsonlite,
+    leiden,
     leidenbase,
     monocle3,
     patchwork,
+    plotly,
+    qualpalr (>= 1.0.0),
     ragg,
     reticulate,
     rhdf5,
@@ -93,8 +86,14 @@ Suggests:
     scales,
     SeuratObject,
     SharedObject,
+    shiny,
+    shinyjs,
+    shinyLP,
+    shinyWidgets,
     styler,
-    testthat (>= 3.2.0)
+    testthat (>= 3.2.0),
+    vioplot,
+    zip
 URL: https://github.com/Core-Bioinformatics/ClustAssess, https://core-bioinformatics.github.io/ClustAssess/
 BugReports: https://github.com/Core-Bioinformatics/ClustAssess/issues
 Config/testthat/edition: 3

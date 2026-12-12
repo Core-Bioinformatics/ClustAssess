@@ -15,8 +15,9 @@
 #' the light version of the ShinyApp, that will not contain the assessment
 #' results.
 #' @param project_folder The folder where the files will be written
-#' @param metadata The metadata dataframe. This parameter will be ignored if
-#' the object is a Seurat object.
+#' @param metadata The metadata dataframe. For a Seurat object, if `NULL`
+#' (the default), `object@meta.data` is used; if supplied, the provided
+#' data.frame is used and aligned by cell identifiers.
 #' @param assay_name The name of the assay to be used to extract the expression matrix
 #' from the Seurat object. This parameter will be ignored if the object is not
 #' a Seurat object.
@@ -26,7 +27,9 @@
 #' @param organism_enrichment The organism used for the enrichment analysis; the default is `hsapiens`
 #' @param height_ratio The ratio of the height of the plot to the height of the browser; the default is `0.6`
 #' @param qualpalr_colorspace The colorspace used for generating the colors; we use the default as defined in the `qualpalr` package
-#' @param prompt_feature_choice Should the user be prompted to choose if he wants to continue with the selection of features even if it is lower than median sequence depth; the default is `TRUE`
+#' @param prompt_feature_choice Should the user be prompted when feature sizes
+#' exceed the median number of detected features per cell? Defaults to `TRUE`;
+#' set to `FALSE` for non-interactive or automated generation.
 #' @rdname write_shiny_app
 #' @export
 write_shiny_app <- function(object,

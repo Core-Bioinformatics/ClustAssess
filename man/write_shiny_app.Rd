@@ -54,8 +54,9 @@ write_shiny_app(
 \arguments{
 \item{object}{A Seurat object or an expression matrix}
 
-\item{metadata}{The metadata dataframe. This parameter will be ignored if
-the object is a Seurat object.}
+\item{metadata}{The metadata dataframe. For a Seurat object, if \code{NULL}
+(the default), \code{object@meta.data} is used; if supplied, the provided
+data.frame is used and aligned by cell identifiers.}
 
 \item{assay_name}{The name of the assay to be used to extract the expression matrix
 from the Seurat object. This parameter will be ignored if the object is not
@@ -80,7 +81,9 @@ results.}
 
 \item{qualpalr_colorspace}{The colorspace used for generating the colors; we use the default as defined in the \code{qualpalr} package}
 
-\item{prompt_feature_choice}{Should the user be prompted to choose if he wants to continue with the selection of features even if it is lower than median sequence depth; the default is \code{TRUE}}
+\item{prompt_feature_choice}{Should the user be prompted when feature sizes
+exceed the median number of detected features per cell? Defaults to \code{TRUE};
+set to \code{FALSE} for non-interactive or automated generation.}
 }
 \description{
 Creates the ClustAssess ShinyApp based on the output of the

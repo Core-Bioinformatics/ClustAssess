@@ -79,9 +79,9 @@ over others.</p>
 
 
 <dt id="arg-weights">weights<a class="anchor" aria-label="anchor" href="#arg-weights"></a></dt>
-<dd><p>A numeric vector of weights for each clustering in
-<code>clustering_list</code>. If <code>NULL</code>, then all weights will be equal to 1. Defaults
-to <code>NULL</code>.</p></dd>
+<dd><p>A numeric vector of finite non-negative whole-number
+replication counts for each clustering in <code>clustering_list</code> (summing to at
+least 2). If <code>NULL</code>, all weights equal 1. Defaults to <code>NULL</code>.</p></dd>
 
 
 <dt id="arg-calculate-sim-matrix">calculate_sim_matrix<a class="anchor" aria-label="anchor" href="#arg-calculate-sim-matrix"></a></dt>
@@ -115,27 +115,10 @@ details and exceptions). Empty strings are valid labels.</p>
 
     <div class="section level2">
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
-    <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="co"># cluster across 20 random seeds</span></span></span>
-<span class="r-in"><span><span class="va">clustering_list</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/lapply.html" class="external-link">lapply</a></span><span class="op">(</span><span class="fl">1</span><span class="op">:</span><span class="fl">20</span>, <span class="kw">function</span><span class="op">(</span><span class="va">x</span><span class="op">)</span> <span class="fu"><a href="https://rdrr.io/r/stats/kmeans.html" class="external-link">kmeans</a></span><span class="op">(</span><span class="va">mtcars</span>, centers <span class="op">=</span> <span class="fl">3</span><span class="op">)</span><span class="op">$</span><span class="va">cluster</span><span class="op">)</span></span></span>
-<span class="r-in"><span><span class="va">weights</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/sample.html" class="external-link">sample</a></span><span class="op">(</span><span class="fl">1</span><span class="op">:</span><span class="fl">10</span>, <span class="fl">20</span>, replace <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span></span>
-<span class="r-in"><span><span class="fu">weighted_element_consistency</span><span class="op">(</span><span class="va">clustering_list</span>, weights <span class="op">=</span> <span class="va">weights</span><span class="op">)</span></span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>           Mazda RX4       Mazda RX4 Wag          Datsun 710      Hornet 4 Drive </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>           0.6765268           0.6765268           0.8375944           0.5524710 </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   Hornet Sportabout             Valiant          Duster 360           Merc 240D </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>           0.7434039           0.5028654           0.7434039           0.8375944 </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>            Merc 230            Merc 280           Merc 280C          Merc 450SE </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>           0.8375944           0.6765268           0.6765268           0.6733720 </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>          Merc 450SL         Merc 450SLC  Cadillac Fleetwood Lincoln Continental </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>           0.6733720           0.6733720           0.6733573           0.6733573 </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   Chrysler Imperial            Fiat 128         Honda Civic      Toyota Corolla </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>           0.6733573           0.8375944           0.8375944           0.8375944 </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>       Toyota Corona    Dodge Challenger         AMC Javelin          Camaro Z28 </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>           0.8375944           0.6733720           0.6733720           0.7434039 </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>    Pontiac Firebird           Fiat X1-9       Porsche 914-2        Lotus Europa </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>           0.6733573           0.8375944           0.8375944           0.8375944 </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>      Ford Pantera L        Ferrari Dino       Maserati Bora          Volvo 142E </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>           0.7434039           0.6765268           0.7434039           0.8375944 </span>
-</code></pre></div>
+    <div class="sourceCode"><pre class="sourceCode r"><code><span><span class="co"># cluster across 20 random seeds</span></span>
+<span><span class="va">clustering_list</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/lapply.html" class="external-link">lapply</a></span><span class="op">(</span><span class="fl">1</span><span class="op">:</span><span class="fl">20</span>, <span class="kw">function</span><span class="op">(</span><span class="va">x</span><span class="op">)</span> <span class="fu"><a href="https://rdrr.io/r/stats/kmeans.html" class="external-link">kmeans</a></span><span class="op">(</span><span class="va">mtcars</span>, centers <span class="op">=</span> <span class="fl">3</span><span class="op">)</span><span class="op">$</span><span class="va">cluster</span><span class="op">)</span></span>
+<span><span class="va">weights</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/sample.html" class="external-link">sample</a></span><span class="op">(</span><span class="fl">1</span><span class="op">:</span><span class="fl">10</span>, <span class="fl">20</span>, replace <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span>
+<span><span class="fu">weighted_element_consistency</span><span class="op">(</span><span class="va">clustering_list</span>, weights <span class="op">=</span> <span class="va">weights</span><span class="op">)</span></span></code></pre></div>
     </div>
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>
     </nav></aside></div>
@@ -146,7 +129,7 @@ details and exceptions). Empty strings are valid labels.</p>
 </div>
 
 <div class="pkgdown-footer-right">
-  <p>Site built with <a href="https://pkgdown.r-lib.org/" class="external-link">pkgdown</a> 2.2.0.</p>
+  <p>Site built with <a href="https://pkgdown.r-lib.org/" class="external-link">pkgdown</a> 2.2.1.</p>
 </div>
 
     </footer></div>

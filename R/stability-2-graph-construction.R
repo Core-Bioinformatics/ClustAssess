@@ -1,4 +1,28 @@
 #### connected components ####
+nn_conn_comps_from_idx <- function(nn_idx, n_neigh_sequence) {
+    k_seq <- as.integer(n_neigh_sequence)
+    if (is.loaded("_ClustAssess_nn_conn_comps_from_idx_cpp", PACKAGE = "ClustAssess")) {
+        return(nn_conn_comps_from_idx_cpp(nn_idx, k_seq))
+    }
+    n <- nrow(nn_idx)
+    max_cols <- ncol(nn_idx)
+    vapply(k_seq, function(cur_k) {
+        if (is.na(cur_k) || cur_k <= 0L || n <= 1L) {
+            return(as.numeric(n))
+        }
+        cur_k <- min(cur_k, max_cols)
+        from <- rep(seq_len(n), times = cur_k)
+        to <- as.integer(nn_idx[, seq_len(cur_k), drop = FALSE])
+        keep <- !is.na(to) & to >= 1L & to <= n
+        edges <- as.integer(rbind(from[keep], to[keep]))
+        g <- igraph::make_empty_graph(n = n, directed = FALSE)
+        if (length(edges) > 0L) {
+            g <- igraph::add_edges(g, edges)
+        }
+        as.numeric(igraph::components(g)$no)
+    }, numeric(1))
+}
+
 get_nn_conn_comps_umap <- function(embedding,
                                    n_neigh_sequence,
                                    n_repetitions = 100,
@@ -10,7 +34,11 @@ get_nn_conn_comps_umap <- function(embedding,
     umap_arguments <- process_umap_arguments(umap_arguments, ncells)
 
     nn_conn_comps_list <- list()
-    use_shared_emb <- ncores > 1 && is_package_installed("SharedObject")
+    use_parallel <- (ncores > 1L) && workers_have_native_clustassess()
+    if (ncores > 1L && !use_parallel) {
+        message("Registered parallel workers do not have the ClustAssess native library loaded; falling back to sequential execution for UMAP connected components.")
+    }
+    use_shared_emb <- use_parallel && is_package_installed("SharedObject")
     if (use_shared_emb) {
         shared_embedding <- SharedObject::share(embedding)
         on.exit({
@@ -33,13 +61,14 @@ get_nn_conn_comps_umap <- function(embedding,
 
     # send the name of the dim reduction arguments
     # The results come in seed order, whatever order the workers finish in.
-    nn_conn_comps_list_temp <- foreach::foreach(
+    par_op <- if (use_parallel) foreach::`%dopar%` else foreach::`%do%`
+    nn_conn_comps_list_temp <- par_op(foreach::foreach(
         seed = seed_sequence,
         .inorder = TRUE,
         .noexport = all_vars[!(all_vars %in% needed_vars)],
-        .export = c("nn_conn_comps_from_idx_cpp"),
+        .export = c("nn_conn_comps_from_idx", "nn_conn_comps_from_idx_cpp"),
         .packages = worker_packages_if_installed("ClustAssess")
-    ) %dopar% {
+    ), {
         # perform the UMAP dimensionality reduction
         set.seed(seed)
         if ("seed" %in% names(umap_arguments)) {
@@ -55,8 +84,8 @@ get_nn_conn_comps_umap <- function(embedding,
         )$nn.idx
 
         # Count weak connected components incrementally as k increases.
-        nn_conn_comps_from_idx_cpp(nn2_res, as.integer(n_neigh_sequence))
-    }
+        nn_conn_comps_from_idx(nn2_res, as.integer(n_neigh_sequence))
+    })
 
     if (use_shared_emb) {
         shared_embedding <- SharedObject::unshare(shared_embedding)
@@ -80,7 +109,7 @@ get_nn_conn_comps_umap <- function(embedding,
 get_nn_conn_comps_pca <- function(embedding,
                                   n_neigh_sequence) {
     nn2_res <- parallel_nn2_idx(embedding, max(n_neigh_sequence))
-    comp_counts <- nn_conn_comps_from_idx_cpp(nn2_res, as.integer(n_neigh_sequence))
+    comp_counts <- nn_conn_comps_from_idx(nn2_res, as.integer(n_neigh_sequence))
     nn_conn_comps_list <- list()
     for (i in seq_along(n_neigh_sequence)) {
         nn_conn_comps_list[[as.character(n_neigh_sequence[i])]] <- comp_counts[[i]]
@@ -249,7 +278,7 @@ plot_connected_comps_evolution <- function(nn_conn_comps_object) {
         nn_conn_comps_object$UMAP[[n_neighbours]] <- as.integer(nn_conn_comps_object$UMAP[[n_neighbours]])
     }
 
-    final_comps_df <- reshape2::melt(nn_conn_comps_object)
+    final_comps_df <- melt_named_list(nn_conn_comps_object)
     colnames(final_comps_df) <- c("n_comps", "n_neigh", "config_name")
 
     final_comps_df$config_name <- factor(final_comps_df$config_name)
@@ -352,7 +381,8 @@ get_highest_prune_param_embedding <- function(embedding,
     if (inherits(nn_matrix, "dgCMatrix") &&
         is.numeric(n_neigh) && length(n_neigh) == 1L &&
         is.finite(n_neigh) && n_neigh >= 1 &&
-        n_neigh == trunc(n_neigh) && n_neigh <= 1000000000) {
+        n_neigh == trunc(n_neigh) && n_neigh <= 1000000000 &&
+        is.loaded("_ClustAssess_highest_prune_param_cpp", PACKAGE = "ClustAssess")) {
         return(highest_prune_param_cpp(
             nn_matrix = nn_matrix,
             n_neigh = as.integer(n_neigh),
@@ -435,7 +465,8 @@ get_highest_prune_param <- function(nn_matrix,
     if (inherits(nn_matrix, "dgCMatrix") &&
         is.numeric(n_neigh) && length(n_neigh) == 1L &&
         is.finite(n_neigh) && n_neigh >= 1 &&
-        n_neigh == trunc(n_neigh) && n_neigh <= 1000000000) {
+        n_neigh == trunc(n_neigh) && n_neigh <= 1000000000 &&
+        is.loaded("_ClustAssess_highest_prune_param_cpp", PACKAGE = "ClustAssess")) {
         res <- highest_prune_param_cpp(
             nn_matrix = nn_matrix,
             n_neigh = as.integer(n_neigh),
@@ -710,6 +741,7 @@ assess_nn_stability_umap <- function(embedding,
                                      clustering_arguments = list(),
                                      umap_arguments = list(),
                                      return_partition_seeds = FALSE) {
+    return_conn_comps <- isTRUE(.umap_conn_comps_cache$active)
     ncores <- foreach::getDoParWorkers()
 
     object_names <- c("snn", "nn")
@@ -725,7 +757,11 @@ assess_nn_stability_umap <- function(embedding,
     # assessed once, as in PCA graph stability.
     n_neigh_sequence <- unique(n_neigh_sequence)
 
-    use_shared_emb <- ncores > 1 && is_package_installed("SharedObject")
+    use_parallel <- (ncores > 1L) && workers_have_native_clustassess()
+    if (ncores > 1L && !use_parallel) {
+        message("Registered parallel workers do not have the ClustAssess native library loaded; falling back to sequential execution for UMAP graph stability.")
+    }
+    use_shared_emb <- use_parallel && is_package_installed("SharedObject")
     if (use_shared_emb) {
         shared_embedding <- SharedObject::share(embedding)
         on.exit({
@@ -748,7 +784,8 @@ assess_nn_stability_umap <- function(embedding,
         "umap_arguments",
         "clustering_arguments",
         "prune_SNN",
-        "prune_value"
+        "prune_value",
+        "return_conn_comps"
     )
 
     seed <- NA
@@ -759,13 +796,14 @@ assess_nn_stability_umap <- function(embedding,
         package_needed <- c(package_needed, "leiden")
     }
 
-    seed_list <- foreach::foreach(
+    par_op <- if (use_parallel) foreach::`%dopar%` else foreach::`%do%`
+    seed_list <- par_op(foreach::foreach(
         seed = seed_sequence,
         .inorder = TRUE,
         .noexport = all_vars[!(all_vars %in% needed_vars)],
-        .export = c("build_neigh_matrix", "getNNmatrix", "get_highest_prune_param", "highest_prune_param_cpp"),
+        .export = c("build_neigh_matrix", "getNNmatrix", "get_highest_prune_param", "highest_prune_param_cpp", "nn_conn_comps_from_idx", "nn_conn_comps_from_idx_cpp"),
         .packages = package_needed
-    ) %dopar% {
+    ), {
         # perform the dimensionality reduction
         set.seed(seed)
         if ("seed" %in% names(umap_arguments)) {
@@ -783,6 +821,12 @@ assess_nn_stability_umap <- function(embedding,
         )$nn.idx
 
         seed_result <- list()
+        if (return_conn_comps) {
+            seed_result[["nn_conn_comps"]] <- nn_conn_comps_from_idx(
+                nn2_res,
+                as.integer(n_neigh_sequence)
+            )
+        }
 
         for (n_neigh in n_neigh_sequence) {
             neigh_matrix <- build_neigh_matrix(
@@ -835,7 +879,7 @@ assess_nn_stability_umap <- function(embedding,
         }
 
         return(seed_result)
-    }
+    })
 
     if (use_shared_emb) {
         shared_embedding <- SharedObject::unshare(shared_embedding)
@@ -913,6 +957,18 @@ assess_nn_stability_umap <- function(embedding,
             lapply(config, function(n_neigh) n_neigh$partitions[[1]]$rng_kind)
         })
     }
+    if (return_conn_comps) {
+        umap_conn <- list()
+        for (i in seq_along(n_neigh_sequence)) {
+            n_neigh <- n_neigh_sequence[i]
+            umap_conn[[as.character(n_neigh)]] <- vapply(
+                seed_list,
+                function(x) as.numeric(x$nn_conn_comps[[i]]),
+                numeric(1)
+            )
+        }
+        .umap_conn_comps_cache$last <- list(UMAP = umap_conn)
+    }
     result
 }
 
@@ -968,9 +1024,9 @@ replay_umap_embedding <- function(embedding, umap_arguments, seed, rng_kind) {
 #' -1, the highest pruning value will be calculated automatically and used.
 #' @param clustering_algorithm An index indicating which community detection algorithm will
 #' be used: Louvain (1), Louvain refined (2), SLM (3), Leiden with the `leiden`
-#' package (4, or 5 for a dense matrix) or Leiden with the `leidenbase`
-#' package (6). More details can be found in the Seurat's `FindClusters`
-#' function.
+#' package (4, or 5 for a dense matrix, deprecated), Leiden with the `leidenbase`
+#' package (6), or native C Leiden with `igraph::cluster_leiden()` (7). More
+#' details can be found in Seurat's `FindClusters` function.
 #' @param clustering_arguments A list of arguments that will be passed to the
 #' clustering algorithm. See the `FindClusters` function in Seurat for more details.
 #' @param umap_arguments Additional arguments passed to the the `uwot::umap` method.
@@ -1060,8 +1116,8 @@ assess_nn_stability <- function(embedding,
         stop("the embedding parameter should be a matrix")
     }
 
-    if (!is.numeric(clustering_algorithm) || length(clustering_algorithm) > 1 || !(clustering_algorithm %in% 1:6)) {
-        stop("algorithm should be a number between 1 and 6")
+    if (!is.numeric(clustering_algorithm) || length(clustering_algorithm) > 1 || !(clustering_algorithm %in% 1:7)) {
+        stop("algorithm should be a number between 1 and 7")
     }
 
     if (!(graph_reduction_type %in% c("PCA", "UMAP"))) {
@@ -1088,6 +1144,7 @@ assess_nn_stability <- function(embedding,
     ncells <- nrow(embedding)
     n_neigh_sequence <- n_neigh_sequence[which(n_neigh_sequence < ncells)]
 
+    preflight_clustering_algorithms(clustering_algorithm)
     clustering_arguments <- process_clustering_arguments(clustering_arguments, clustering_algorithm)
 
     if (length(n_neigh_sequence) == 0) {
@@ -1179,7 +1236,7 @@ plot_n_neigh_k_correspondence <- function(nn_object_n_clusters) {
             nn_object_n_clusters[[config_name]][[n_neighbours]] <- as.integer(nn_object_n_clusters[[config_name]][[n_neighbours]])
         }
     }
-    melted_obj <- reshape2::melt(nn_object_n_clusters)
+    melted_obj <- melt_named_list(nn_object_n_clusters)
     colnames(melted_obj) <- c("k", "n_neigh", "config_name")
 
     melted_obj$n_neigh <- factor(melted_obj$n_neigh)
@@ -1256,7 +1313,7 @@ plot_n_neigh_ecs <- function(nn_ecs_object,
             nn_ecs_object[[config_name]][[n_neighbours]] <- as.numeric(nn_ecs_object[[config_name]][[n_neighbours]])
         }
     }
-    melted_obj <- reshape2::melt(nn_ecs_object)
+    melted_obj <- melt_named_list(nn_ecs_object)
     colnames(melted_obj) <- c("ECC", "n_neigh", "config_name")
 
     melted_obj$n_neigh <- factor(melted_obj$n_neigh)

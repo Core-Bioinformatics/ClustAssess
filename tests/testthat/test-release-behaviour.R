@@ -115,13 +115,13 @@ test_that("assess_clustering_stability names the results of algorithm 6", {
     expect_named(result$split_by_k, "Leidenbase")
 })
 
-test_that("feature and graph stability accept algorithm 6 and reject 7", {
+test_that("feature and graph stability accept algorithms 6 and 7 and reject 8", {
     embedding <- matrix(stats::rnorm(40), nrow = 20)
     rownames(embedding) <- paste0("cell_", seq_len(20))
 
     expect_error(
-        assess_nn_stability(embedding, n_neigh_sequence = 5, n_repetitions = 2, clustering_algorithm = 7),
-        "between 1 and 6"
+        assess_nn_stability(embedding, n_neigh_sequence = 5, n_repetitions = 2, clustering_algorithm = 8),
+        "between 1 and 7"
     )
     data_matrix <- t(embedding)
     rownames(data_matrix) <- c("gene_1", "gene_2")
@@ -133,9 +133,9 @@ test_that("feature and graph stability accept algorithm 6 and reject 7", {
             feature_type = "test",
             resolution = 0.5,
             n_repetitions = 2,
-            clustering_algorithm = 7
+            clustering_algorithm = 8
         ),
-        "between 1 and 6"
+        "between 1 and 7"
     )
 })
 
@@ -425,8 +425,9 @@ test_that("the app's k plots give each clustering method its shape", {
     summary_df$total_freq <- 10
     summary_df$ecc <- seq(0.6, 0.9, length.out = nrow(summary_df))
     summary_df$n_partitions <- 2
-    # Two points of each of the six methods, in their order.
-    expected <- rep(c(21:25, 21), each = 2)
+    # Two points of each clustering method, in their order.
+    expected_shapes <- rep_len(21:25, length(methods))
+    expected <- rep(expected_shapes, each = 2)
 
     grDevices::pdf(NULL, width = 10, height = 8)
     on.exit(grDevices::dev.off(), add = TRUE)
@@ -442,7 +443,7 @@ test_that("the app's k plots give each clustering method its shape", {
             text_size = text_size
         )
         expect_equal(calls[[1]]$pch, expected)
-        expect_equal(calls[[2]]$pch, c(21:25, 21))
+        expect_equal(calls[[2]]$pch, expected_shapes)
     }
 })
 
