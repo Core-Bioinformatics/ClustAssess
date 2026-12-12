@@ -41,12 +41,27 @@ tradeoffs and measurement requirements.
 - Centralized NN/SNN graph construction from precomputed neighbor indices. PCA
   graph stability now builds one neighborhood's graph matrices at a time in the
   main process rather than building all neighborhoods in parallel on workers.
-- Changed final clustering-stability and PCA NN-stability scheduling to group
-  jobs into balanced worker chunks (strided across resolutions/seeds in
-  `assess_clustering_stability()` and contiguous seed chunks in
-  `assess_nn_stability()`), cutting PSOCK IPC overhead while preserving exact
-  nested results and seed order. All memberships for an algorithm are retained
-  before summarization; progress advances after those jobs finish.
+- Changed feature-stability (PCA mode), PCA NN-stability, and final
+  clustering-stability scheduling to group jobs into balanced worker chunks
+  (contiguous seed chunks in `assess_feature_stability()` and
+  `assess_nn_stability()`, strided across resolutions/seeds in
+  `assess_clustering_stability()`), cutting PSOCK scheduling and
+  result-collection overhead while preserving exact nested results and seed
+  order. All memberships for an algorithm in Stage 3 are retained before
+  summarization; progress advances after those jobs finish.
+- Rewrote `src/wilcox.cpp::wilcox_test()` to clear only touched rank-frequency
+  slots per gene (`O(n_unique)` instead of `O(max_rank)` per gene), accumulate
+  group-1 counts in a single pass with `long double` tie-variance arithmetic,
+  and automatically switch to an `O(n log n)` pair-sort path when `max_rank`
+  is disproportionately larger than the cell count.
+- Replaced per-row `apply(..., rank)` / R loops in `write_objects()` and
+  `calculate_markers()` with `matrixStats::rowRanks(..., ties.method = "min")`,
+  eliminated quadratic in-loop `rbind()` in `write_objects()` and
+  `read_sparse_matrix_from_app()`, vectorized `stats::cutree()` across `k_min:k_max`
+  with an integer `indicator` matrix in `consensus_cluster()`, pre-split
+  clusters in `marker_overlap()`, and switched
+  `get_expression_matrix_from_clustassess_app(..., use_all_genes = FALSE)` and
+  the Shiny gene heatmap to selective/batched `rhdf5::h5read()` calls.
 - Replaced repeated full-library `utils::installed.packages()` scans in
   `is_package_installed()` with `find.package(..., quiet = TRUE)`.
 - Made forced garbage collection in stability workflows opt-in via
@@ -97,12 +112,82 @@ robustness" and these implementation effects:
 - Fixed `SharedObject::unshare()` cleanup calls across feature, graph, and
   clustering stability so the shared object (rather than the unshared input) is
   unshared, including on worker error paths via `on.exit()` / `tryCatch(..., finally = ...)`.
-- Fixed four leaked `new[]` heap buffers and a 32-bit integer overflow in
-  `src/wilcox.cpp::wilcox_test()` (`n1 * (n1 + 1)` overflowed for `n1 >= 46,341`).
-- Added input/index bounds validation in `get_highest_prune_param_embedding()`
-  and `getNNmatrix()` so fractional or out-of-range neighbor counts and indices
-  raise R errors instead of aborting R, and rejected non-finite weights in
-  `get_highest_prune_param()`.
+- Migrated `src/optimise_snn.cpp::highest_prune_param_cpp()` from the removed
+  `Eigen::MappedSparseMatrix<double>` type to `Eigen::Map<Eigen::SparseMatrix<double> >`
+  for Eigen 5.0 (`RcppEigen >= 0.5.0`) compatibility while preserving Eigen 3.3+
+  support.
+- Fixed four leaked `new[]` heap buffers, 32-bit integer overflow for
+  `n1 >= 46,341`, extreme-tie precision drift, zero-variance division by zero,
+  and empty-group rank validation in `src/wilcox.cpp::wilcox_test()`.
+- Added input/index bounds, integer-value, and per-row duplicate-neighbor
+  validation in `getNNmatrix()`, positive-integer validation in
+  `get_nn_conn_comps()` and `assess_nn_stability()`, and non-finite weight
+  rejection in `get_highest_prune_param()`.
+- Fixed `calculate_markers()` and `calculate_markers_shiny()`: subsetted
+  `rank_matrix` alongside `expression_matrix` when `avg_expr_threshold_group1 > 0`
+  (previously computed Wilcoxon p-values from the wrong genes), validated and
+  aligned named `rank_matrix` dimensions and cell indices, switched mean
+  helpers to `Matrix::rowSums()` for `dgCMatrix` inputs, and returned typed
+  zero-row data frames when no genes pass filtering.
+- Fixed mixed, named, hierarchical, and weighted overlapping ECS calculations:
+  `numerical_ppr_scores()` now indexes by integer vertex position instead of
+  element names (previously yielded all-zero affinity matrices for named cells
+  and labeled `hclust` objects), computes per-vertex PPR for weighted
+  overlapping clusterings rather than reusing support-only permutations,
+  preserves double precision for numeric labels in `create_clustering()`,
+  handles zero-sum columns in `make_cielg_overlapping()`, fixes the R >= 4.3
+  `&&` crash in `element_agreement()`, allows valid mixed lists in
+  `element_consistency()` and `element_sim_matrix()`, symmetrizes
+  `element_sim_matrix(..., output_type = "data.frame")`, handles singleton
+  inputs, enforces consistent element-name validation across ECS entry points,
+  and validates weights in `weighted_element_consistency()` plus direct C++
+  guards in `disjointECS()`/`disjointECSaverage()` and batch helpers.
+- Fixed complete-linkage `merge_partitions(..., ecs_thresh < 1)` to update both
+  triangles of the similarity matrix symmetrically so merges no longer depend
+  on input order through stale lower-triangle entries.
+- Fixed `n_different_partitions` in `assess_nn_stability()` (PCA and UMAP) to
+  report `length(n_neigh$partitions)` instead of the wrapper list length (`2`).
+- Aligned explicit `umap_arguments$seed` handling across feature stability,
+  connected-component assessment, UMAP graph stability, and UMAP replay so each
+  repetition uses its repetition seed consistently.
+- Fixed `consensus_cluster()` for `dist_method = "pearson"` (sample-by-sample
+  distance via `stats::as.dist(1 - stats::cor(t(x), method = "pearson"))`),
+  added input and C++ bounds guards in `consensus_cluster()`,
+  `calculate_pac_cpp()`, and `update_connectivity_cpp()`, and updated
+  `pac_landscape()` from `dplyr::top_n()` to `dplyr::slice_max()` with integer
+  `n_shade` clamping.
+- Separated `marker_overlap()`'s empty-set JSI (`0`) from Shiny's
+  `jaccard_index()` (`1`) and fixed empty-string cluster matching (`""`).
+- Fixed `make_pca_matrix_processing()` when `prcomp(..., tol = ...)` retains
+  fewer components than requested, preserved explicit `num_iters` in
+  `process_clustering_arguments()`, coerced dense adjacency matrices in
+  `leiden_graph()`, ensured default `matrix_processing` resets BLAS threads via
+  `on.exit()`, fixed single-`k` `plot_clust_hierarchical()`, fixed
+  `plot_feature_per_resolution_stability_boxplot(..., violin_plot = TRUE)`
+  unknown-parameter warnings, and fixed a corrupted `ecs_thresh` error message.
+- Fixed Seurat, Monocle, and HDF5 conversion helpers: replaced broken
+  `methods::as(..., "dgCMatrix")` calls with a `Matrix >= 1.5.0` helper,
+  preserved underscore-containing features when assigning `SeuratObject::LayerData()`,
+  aligned named metadata and embeddings to expression cell order instead of
+  silently overwriting rownames, rejected unshifted negative normalized values
+  without `count_matrix`, capped default `RunUMAP` neighbors on small Seurat
+  objects, fixed `create_monocle_from_clustassess_app()` 1D HDF5 array
+  subsetting and false missing-`k` warnings, and removed global
+  `rhdf5::h5closeAll()` from `write_objects()`.
+- Fixed Shiny app bugs across `write_shiny_app()`, `write_objects()`,
+  `add_metadata()`, and UI/server modules: replaced `quit()` with `stop()` and
+  added row-count/cell alignment in `add_metadata()`, safely serialized quoted
+  app titles and guarded optional `styler::style_file()`, defaulted
+  `write_shiny_app.Seurat(assay_name = NULL)`, prevented re-running landing
+  initialization on Home tab revisits, hid Sandbox in light apps, fixed
+  single-step and mixed-step incremental feature stability, fixed `RdYIGn`
+  palette typos and margin-click bounds, fixed `groups_highlight` in
+  `color_plot2()`, fixed Sandbox scrambled ECC UMAP ordering / color lookup /
+  thresholded gene palettes / JSI sources, fixed Comparison overlapping cell
+  annotations, full-marginal Jaccard subsetting, Group 2 marker ordering for
+  enrichment, `ggplot2 >= 4.0` violin quantiles, violin summary-table row
+  indices, gene heatmap zero-variance scaling and filetype downloads, gene
+  fuzzy search JS/observer bugs, and light-mode Comparison initialization.
 - Fixed `parallel_nn2_idx()` when more workers are registered than rows in
   `embedding` by capping parallel chunks to `nrow(embedding)`.
 - Fixed `automatic_stability_assessment()` so `save_temp = FALSE` is respected
@@ -165,9 +250,9 @@ robustness" and these implementation effects:
   connected-component assessment to honor `umap_arguments$n_neighbors` instead
   of silently replacing it with 15. The default remains 15, capped at the cell
   count minus one. Results can change for previously ignored explicit settings.
-- Fixed UMAP graph-stability handling for custom seed sequences and for
-  repeated neighbor counts, which stopped with an error. A repeated count is
-  assessed once, as in PCA graph stability.
+- Fixed UMAP and PCA graph-stability handling for custom seed sequences and
+  repeated neighbor counts; both PCA and UMAP deduplicate `n_neigh_sequence`
+  and assess each distinct positive integer neighbor count once.
 - Fixed NN-only and SNN-only UMAP graph-stability output names. PCA NN-only
   graph stability (`graph_type = 0`) no longer returns extra `PCA_snn`
   summaries.

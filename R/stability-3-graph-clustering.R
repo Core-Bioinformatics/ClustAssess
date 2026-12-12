@@ -172,11 +172,12 @@ summarize_clustering_memberships <- function(clustering_memberships,
 #'
 #' @return A list having two fields:
 #'
-#' * `all` - a list that contains, for each clustering method and each resolution
-#' value, the EC consistency between the partitions obtained by changing the seed
-#' * `filtered` - similar to `all`, but for each configuration, we determine the
-#' number of clusters that appears the most and use only the partitions with this
-#' size
+#' * `split_by_resolution` - a list that contains, for each clustering method
+#' and each resolution value, the merged partitions grouped by cluster count and
+#' their EC consistency across seeds
+#' * `split_by_k` - a list that contains, for each clustering method and each
+#' observed number of clusters `k`, the merged partitions and EC consistency
+#' aggregated across resolutions producing `k` clusters
 #'
 #' @export
 #' @examples
@@ -224,8 +225,7 @@ assess_clustering_stability <- function(graph_adjacency_matrix,
     }
 
     if (!is.numeric(ecs_thresh) || length(ecs_thresh) > 1) {
-        stop("ecs_thresh pa              ld be numer,
-              algorithm = alg_index                        ic")
+        stop("ecs_thresh parameter should be numeric")
     }
 
     if (!is.numeric(n_repetitions) || length(n_repetitions) > 1) {
@@ -1121,8 +1121,20 @@ clust_hierplot_create_node_df <- function(df, consistency_list, y_mapping) {
 #' partition names, the number of shared points and the average ECS score.
 #' @noRd
 clust_hierplot_create_edge_df <- function(df, y_mapping) {
-    edges_df <- NA
-    for (i in seq(from = 1, to = length(y_mapping) - 1)) {
+    if (length(y_mapping) < 2L) {
+        return(data.frame(
+            part_name_from = factor(character(0), levels = names(y_mapping)),
+            part_name_to = factor(character(0), levels = names(y_mapping)),
+            clust_name_from = numeric(0),
+            clust_name_to = numeric(0),
+            ecs = numeric(0),
+            intersect_size = numeric(0)
+        ))
+    }
+
+    edge_chunks <- list()
+    edge_idx <- 0L
+    for (i in seq_len(length(y_mapping) - 1L)) {
         cl1 <- df[, i]
         cl2 <- df[, i + 1]
 
@@ -1132,13 +1144,13 @@ clust_hierplot_create_edge_df <- function(df, y_mapping) {
 
         for (j in rownames(ctg_table)) {
             for (k in colnames(ctg_table)) {
-                ecs_val <- ctg_table[j, k] / max(cl_sizes1[j], cl_sizes2[k])
-
                 if (ctg_table[j, k] == 0) {
                     next
                 }
+                ecs_val <- ctg_table[j, k] / max(cl_sizes1[j], cl_sizes2[k])
 
-                temp_df <- data.frame(
+                edge_idx <- edge_idx + 1L
+                edge_chunks[[edge_idx]] <- data.frame(
                     part_name_from = names(y_mapping)[i],
                     part_name_to = names(y_mapping)[i + 1],
                     clust_name_from = y_mapping[[names(y_mapping)[i]]][[j]],
@@ -1146,15 +1158,20 @@ clust_hierplot_create_edge_df <- function(df, y_mapping) {
                     ecs = ecs_val,
                     intersect_size = ctg_table[j, k]
                 )
-
-                if (!is.data.frame(edges_df) && is.na(edges_df)) {
-                    edges_df <- temp_df
-                } else {
-                    edges_df <- rbind(edges_df, temp_df)
-                }
             }
         }
     }
+    if (edge_idx == 0L) {
+        return(data.frame(
+            part_name_from = factor(character(0), levels = names(y_mapping)),
+            part_name_to = factor(character(0), levels = names(y_mapping)),
+            clust_name_from = numeric(0),
+            clust_name_to = numeric(0),
+            ecs = numeric(0),
+            intersect_size = numeric(0)
+        ))
+    }
+    edges_df <- do.call(rbind, edge_chunks)
     edges_df$part_name_from <- factor(edges_df$part_name_from, levels = names(y_mapping))
     edges_df$part_name_to <- factor(edges_df$part_name_to, levels = names(y_mapping))
 
@@ -1170,8 +1187,10 @@ clust_hierplot_create_dfs <- function(df, consistency_list, edge_threshold = 0.3
     y_mapping <- clust_hierplot_get_y_mapping(df)
     node_df <- clust_hierplot_create_node_df(df, consistency_list, y_mapping)
     edge_df <- clust_hierplot_create_edge_df(df, y_mapping)
-    quantile_thresh <- stats::quantile(edge_df$intersect_size, edge_threshold)
-    edge_df <- edge_df %>% dplyr::filter(.data$intersect_size >= quantile_thresh)
+    if (nrow(edge_df) > 0L) {
+        quantile_thresh <- stats::quantile(edge_df$intersect_size, edge_threshold)
+        edge_df <- edge_df %>% dplyr::filter(.data$intersect_size >= quantile_thresh)
+    }
     return(list(
         node_df,
         edge_df

@@ -163,13 +163,27 @@ List getNNmatrix(Eigen::MatrixXd nnRanked, int k = -1, int start = 0, double pru
     std::vector<Eigen::Triplet<double>> tripletList;
     tripletList.reserve(static_cast<size_t>(nRows) * static_cast<size_t>(k));
 
+    // Validate bounds and integrality across all entries first so out-of-range
+    // indices report consistently before duplicate-neighbor checks.
     for (int j = start; j < start + k; j++) {
         for (int i = 0; i < nRows; i++) {
             const double raw = nnRanked(i, j);
-            if (!R_FINITE(raw) || raw < 1.0 || raw > static_cast<double>(nRows)) {
-                stop("nnRanked entries must be finite 1-based indices within [1, nrow(nnRanked)].");
+            if (!R_FINITE(raw) || raw < 1.0 || raw > static_cast<double>(nRows) || std::floor(raw) != raw) {
+                stop("nnRanked entries must be finite integer 1-based indices within [1, nrow(nnRanked)].");
             }
-            tripletList.push_back(Eigen::Triplet<double>(i, static_cast<int>(raw) - 1, 1));
+        }
+    }
+
+    std::vector<int> seen(static_cast<size_t>(nRows), 0);
+    for (int i = 0; i < nRows; i++) {
+        const int stamp = i + 1;
+        for (int j = start; j < start + k; j++) {
+            const int col = static_cast<int>(nnRanked(i, j)) - 1;
+            if (seen[col] == stamp) {
+                stop("nnRanked rows must not contain duplicate neighbor indices.");
+            }
+            seen[col] = stamp;
+            tripletList.push_back(Eigen::Triplet<double>(i, col, 1.0));
         }
     }
 
@@ -187,7 +201,7 @@ List getNNmatrix(Eigen::MatrixXd nnRanked, int k = -1, int start = 0, double pru
 // adjacency matrix directly on CSC sparse storage, avoiding igraph conversion
 // and unpruned SNN materialization for standard binary NN matrices.
 // [[Rcpp::export(rng = false)]]
-List highest_prune_param_cpp(const Eigen::MappedSparseMatrix<double> nn_matrix,
+List highest_prune_param_cpp(const Eigen::Map<Eigen::SparseMatrix<double> > nn_matrix,
                              int n_neigh,
                              bool return_matrix = true,
                              bool use_nn_target_comps = false) {

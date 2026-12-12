@@ -349,6 +349,9 @@ SEXP weighted_ecc_flat_impl(List mb_list,
     if (U < 2) {
         stop("At least two clusterings are required to calculate the consistency.");
     }
+    if (weights.size() != U) {
+        stop("weights must have the same length as mb_list.");
+    }
     const R_xlen_t n_xlen = Rf_xlength(mb_list[0]);
     if (n_xlen <= 0 || n_xlen > INT_MAX) {
         return R_NilValue;
@@ -439,6 +442,9 @@ SEXP weighted_ecc_flat_impl(List mb_list,
 
 SEXP sim_matrix_flat_impl(List mb_list, bool use_r_l1_formula) {
     const int U = mb_list.size();
+    if (U < 1) {
+        stop("At least one clustering is required to calculate the similarity matrix.");
+    }
     if (U == 1) {
         NumericMatrix m(1, 1);
         m(0, 0) = 1.0;
@@ -567,13 +573,22 @@ IntegerMatrix myContTable(IntegerVector &a, IntegerVector &b, int minim_mb1, int
 // [[Rcpp::export]]
 NumericVector disjointECS(IntegerVector mb1, IntegerVector mb2) {
 	const int n = mb1.size();
+	if (n != mb2.size()) {
+		stop("The partitions do not have the same length");
+	}
 	if (n == 0) {
 		return NumericVector(0);
+	}
+	if (mb1[0] == NA_INTEGER || mb2[0] == NA_INTEGER) {
+		stop("Clustering memberships must not contain missing values.");
 	}
 	int minim_mb1 = mb1[0], maxim_mb1 = mb1[0];
 	int minim_mb2 = mb2[0], maxim_mb2 = mb2[0];
 	for (int i = 1; i < n; ++i) {
 		const int v1 = mb1[i], v2 = mb2[i];
+		if (v1 == NA_INTEGER || v2 == NA_INTEGER) {
+			stop("Clustering memberships must not contain missing values.");
+		}
 		if (v1 < minim_mb1) minim_mb1 = v1;
 		if (v1 > maxim_mb1) maxim_mb1 = v1;
 		if (v2 < minim_mb2) minim_mb2 = v2;
@@ -611,8 +626,10 @@ NumericVector disjointECS(IntegerVector mb1, IntegerVector mb2) {
 	// Sparse O(n) path for high-cardinality pairs (avoids O(K1 * K2) allocation).
 	std::vector<int> c1, s1, c2, s2;
 	int K1 = 0, K2 = 0;
-	encode_flat_membership_cpp(mb1, c1, s1, K1);
-	encode_flat_membership_cpp(mb2, c2, s2, K2);
+	if (!encode_flat_membership_cpp(mb1, c1, s1, K1) ||
+	    !encode_flat_membership_cpp(mb2, c2, s2, K2)) {
+		stop("Clustering memberships must not contain missing values.");
+	}
 	NumericVector out(n);
 	std::vector<int> cont;
 	std::vector<double> unique_ecs;
@@ -633,13 +650,22 @@ NumericVector disjointECS(IntegerVector mb1, IntegerVector mb2) {
 double disjointECSaverage(IntegerVector mb1, IntegerVector mb2) {
 	// NOTE Eigen doesn't seem to improve performance
 	const int n = mb1.size();
+	if (n != mb2.size()) {
+		stop("The partitions do not have the same length");
+	}
 	if (n == 0) {
 		return 0.0;
+	}
+	if (mb1[0] == NA_INTEGER || mb2[0] == NA_INTEGER) {
+		stop("Clustering memberships must not contain missing values.");
 	}
 	int minim_mb1 = mb1[0], maxim_mb1 = mb1[0];
 	int minim_mb2 = mb2[0], maxim_mb2 = mb2[0];
 	for (int i = 1; i < n; ++i) {
 		const int v1 = mb1[i], v2 = mb2[i];
+		if (v1 == NA_INTEGER || v2 == NA_INTEGER) {
+			stop("Clustering memberships must not contain missing values.");
+		}
 		if (v1 < minim_mb1) minim_mb1 = v1;
 		if (v1 > maxim_mb1) maxim_mb1 = v1;
 		if (v2 < minim_mb2) minim_mb2 = v2;

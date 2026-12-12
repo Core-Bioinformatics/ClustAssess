@@ -340,7 +340,7 @@ server_graph_construction <- function(id, chosen_config) {
                 if (input$palette_plot_conn_comps == "col_1") {
                     option <- "RdBu"
                 } else if (input$palette_plot_conn_comps == "col_2") {
-                    option <- "RdYIGn"
+                    option <- "RdYlGn"
                 } else {
                     option <- "Greys"
                 }
@@ -420,7 +420,7 @@ server_graph_construction <- function(id, chosen_config) {
                 obj <- pkg_env$stab_obj
                 obj$nn_stability$n_neigh_k_corresp <- obj$nn_stability$n_neigh_k_corresp[input$sel_conn_comps]
 
-                temp_gplot_obj <- plot_n_neigh_k_correspondence(pkg_env$stab_obj$nn_stability) +
+                temp_gplot_obj <- plot_n_neigh_k_correspondence(obj$nn_stability) +
                     ggplot2::theme(
                         axis.title = ggplot2::element_text(size = axis_size),
                         axis.text = ggplot2::element_text(size = axis_size),
@@ -441,7 +441,7 @@ server_graph_construction <- function(id, chosen_config) {
                 if (input$palette_plot_neigh_k == "col_1") {
                     option <- "RdBu"
                 } else if (input$palette_plot_neigh_k == "col_2") {
-                    option <- "RdYIGn"
+                    option <- "RdYlGn"
                 } else {
                     option <- "Greys"
                 }
@@ -485,14 +485,18 @@ server_graph_construction <- function(id, chosen_config) {
                 col <- round(input$ecc_click$x)
                 obj <- pkg_env$stab_obj$nn_stability$n_neigh_k_corresp[input$sel_conn_comps]
                 obj <- reshape2::melt(obj)
-                val <- sort.int(as.integer(unique(obj$L2)))[col]
+                n_neigh_vals <- sort.int(as.integer(unique(obj$L2)))
+                if (is.na(col) || col < 1L || col > length(n_neigh_vals)) {
+                    return(cat("Click inside a boxplot column to see more"))
+                }
+                val <- n_neigh_vals[col]
                 configs <- unique(obj$L1)
                 if (input$ecc_click$x < 0.5) {
-                    selection <- sort(names(pkg_env$stab_obj$nn_stability$n_different_partitions))[1]
+                    selection <- sort(configs)[1]
                 } else {
                     steps <- length(configs)
                     input_steps <- (input$ecc_click$x - (0.5 + (col - 1))) * steps
-                    selected_config <- ceiling(input_steps)
+                    selected_config <- min(max(1L, ceiling(input_steps)), steps)
                     selection <- sort(configs)[selected_config]
                 }
                 cat(paste0(selection, "\n", val, " NNs"))
@@ -506,18 +510,23 @@ server_graph_construction <- function(id, chosen_config) {
                 col <- round(input$ecc_click$x)
                 obj <- pkg_env$stab_obj$nn_stability$n_neigh_k_corresp[input$sel_conn_comps]
                 obj <- reshape2::melt(obj)
-                val <- sort.int(as.integer(unique(obj$L2)))[col]
+                n_neigh_vals <- sort.int(as.integer(unique(obj$L2)))
+                if (is.na(col) || col < 1L || col > length(n_neigh_vals)) {
+                    return(ggplot2::ggplot() +
+                        ggplot2::theme_void())
+                }
+                val <- n_neigh_vals[col]
                 configs <- unique(obj$L1)
                 if (input$ecc_click$x < 0.5) {
-                    selection <- sort(names(pkg_env$stab_obj$nn_stability$n_different_partitions))[1]
+                    selection <- sort(configs)[1]
                 } else {
                     steps <- length(configs)
                     input_steps <- (input$ecc_click$x - (0.5 + (col - 1))) * steps
-                    selected_config <- ceiling(input_steps)
-                    selection <- sort(names(pkg_env$stab_obj$nn_stability$n_different_partitions))[selected_config]
+                    selected_config <- min(max(1L, ceiling(input_steps)), steps)
+                    selection <- sort(configs)[selected_config]
                 }
-                ecc <- pkg_env$stab_obj$nn_stability$n_neigh_ec_consistency[input$sel_stab]
-                ecc <- ecc[[selection]][[col]]
+                ecc <- pkg_env$stab_obj$nn_stability$n_neigh_ec_consistency[input$sel_conn_comps]
+                ecc <- ecc[[selection]][[as.character(val)]]
 
                 ggplot2::ggplot(
                     data.frame(
@@ -568,7 +577,7 @@ server_graph_construction <- function(id, chosen_config) {
                 if (input$palette_neigh_stability == "col_1") {
                     option <- "RdBu"
                 } else if (input$palette_neigh_stability == "col_2") {
-                    option <- "RdYIGn"
+                    option <- "RdYlGn"
                 } else {
                     option <- "Greys"
                 }
@@ -615,7 +624,7 @@ server_graph_construction <- function(id, chosen_config) {
                     shiny::HTML(paste(shiny::strong("Hover over the plot to see more")))
                 } else {
                     col <- round(input$nn_stability_hover$x)
-                    obj <- subset(hoverdf, .data$L1 == input$sel_stab)
+                    obj <- hoverdf[hoverdf$L1 %in% input$sel_stab, , drop = FALSE]
                     val <- sort.int(as.integer(unique(obj$L2)))[col]
                     configs <- unique(obj$L1)
 
@@ -641,14 +650,18 @@ server_graph_construction <- function(id, chosen_config) {
                 col <- round(input$neigh_stability_click$x)
                 obj <- pkg_env$stab_obj$nn_stability$n_neigh_ec_consistency[input$sel_stab]
                 obj <- reshape2::melt(obj)
-                val <- sort.int(as.integer(unique(obj$L2)))[col]
+                n_neigh_vals <- sort.int(as.integer(unique(obj$L2)))
+                if (is.na(col) || col < 1L || col > length(n_neigh_vals)) {
+                    return(cat("Click inside a boxplot column to see more"))
+                }
+                val <- n_neigh_vals[col]
                 configs <- unique(obj$L1)
                 if (input$neigh_stability_click$x < 0.5) {
-                    selection <- sort(names(pkg_env$stab_obj$nn_stability$n_different_partitions))[1]
+                    selection <- sort(configs)[1]
                 } else {
                     steps <- length(configs)
                     input_steps <- (input$neigh_stability_click$x - (0.5 + (col - 1))) * steps
-                    selected_config <- ceiling(input_steps)
+                    selected_config <- min(max(1L, ceiling(input_steps)), steps)
                     selection <- sort(configs)[selected_config]
                 }
                 cat(paste0(selection, "\n", val, " NNs"))
@@ -662,18 +675,23 @@ server_graph_construction <- function(id, chosen_config) {
                 col <- round(input$neigh_stability_click$x)
                 obj <- pkg_env$stab_obj$nn_stability$n_neigh_ec_consistency[input$sel_stab]
                 obj <- reshape2::melt(obj)
-                val <- sort.int(as.integer(unique(obj$L2)))[col]
+                n_neigh_vals <- sort.int(as.integer(unique(obj$L2)))
+                if (is.na(col) || col < 1L || col > length(n_neigh_vals)) {
+                    return(ggplot2::ggplot() +
+                        ggplot2::theme_void())
+                }
+                val <- n_neigh_vals[col]
                 configs <- unique(obj$L1)
                 if (input$neigh_stability_click$x < 0.5) {
-                    selection <- sort(names(pkg_env$stab_obj$nn_stability$n_different_partitions))[1]
+                    selection <- sort(configs)[1]
                 } else {
                     steps <- length(configs)
                     input_steps <- (input$neigh_stability_click$x - (0.5 + (col - 1))) * steps
-                    selected_config <- ceiling(input_steps)
+                    selected_config <- min(max(1L, ceiling(input_steps)), steps)
                     selection <- sort(configs)[selected_config]
                 }
                 ecc <- pkg_env$stab_obj$nn_stability$n_neigh_ec_consistency[input$sel_stab]
-                ecc <- ecc[[selection]][[col]]
+                ecc <- ecc[[selection]][[as.character(val)]]
 
                 ggplot2::ggplot(
                     data.frame(

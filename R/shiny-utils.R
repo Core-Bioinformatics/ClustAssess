@@ -988,6 +988,9 @@ color_plot2 <- function(embedding,
     }
 
     colrs <- color_values[color_info]
+    if (!is.null(groups_highlight) && !is_continuous) {
+        colrs[!(as.character(color_info) %in% as.character(groups_highlight))] <- "ivory4"
+    }
     if (!is.null(cell_mask)) {
         colrs[!cell_mask] <- "ivory4" 
     }
@@ -1454,8 +1457,33 @@ calculate_markers_shiny <- function(cells1,
         return()
     }
 
+    base_text <- ifelse(test = base == exp(1), yes = "", no = base)
+    fc_name <- ifelse(
+        test = used_slot == "scale.data",
+        yes = "avg_diff",
+        no = paste0("avg_log", base_text, "FC")
+    )
+    empty_markers_shiny <- function() {
+        df <- data.frame(
+            gene = character(0),
+            fc = numeric(0),
+            pct.1 = numeric(0),
+            pct.2 = numeric(0),
+            p_val = numeric(0),
+            avg_expr_group1 = numeric(0),
+            p_val_adj = numeric(0),
+            avg_expr = numeric(0),
+            stringsAsFactors = FALSE
+        )
+        colnames(df)[2] <- fc_name
+        df
+    }
+
     average_expressions <- rhdf5::h5read(expression_h5_path, "average_expression")
     nfiltered_genes <- sum(average_expressions >= average_expression_threshold)
+    if (nfiltered_genes == 0L) {
+        return(empty_markers_shiny())
+    }
     chunk_size <- as.integer(rhdf5::h5read(expression_h5_path, "chunk_size"))
     genes <- rhdf5::h5read(expression_h5_path, "genes")[seq_len(nfiltered_genes)]
 
@@ -1502,6 +1530,12 @@ calculate_markers_shiny <- function(cells1,
         }
     )
     df_list <- dplyr::bind_rows(df_list)
+    if (nrow(df_list) == 0L) {
+        if (verbose) {
+            print(glue::glue("[{Sys.time()}] DEG analysis - Done"))
+        }
+        return(empty_markers_shiny())
+    }
     df_list$p_val_adj <- stats::p.adjust(
         p = df_list$p_val,
         method = "bonferroni",
@@ -1614,8 +1648,10 @@ calculate_markers <- function(expression_matrix,
                               adjust_pvals = TRUE,
                               check_cells_set_diff = TRUE) {
     rowMeans_function <- base::rowMeans
+    rowSums_function <- base::rowSums
     if (inherits(expression_matrix, "dgCMatrix")) {
         rowMeans_function <- Matrix::rowMeans
+        rowSums_function <- Matrix::rowSums
     }
 
     # as of Seurat 5
@@ -1624,15 +1660,15 @@ calculate_markers <- function(expression_matrix,
     }
 
     sct_data_mean_function <- function(x) {
-       return(log(x = (rowSums(x = expm1(x = x)) + pseudocount_use)/NCOL(x), base = base))
+        return(log(x = (rowSums_function(x = expm1(x = x)) + pseudocount_use) / NCOL(x), base = base))
     }
 
     counts_mean_function <- function(x) {
-        return(log(x = (rowSums(x = x) + pseudocount_use)/NCOL(x), base = base))
+        return(log(x = (rowSums_function(x = x) + pseudocount_use) / NCOL(x), base = base))
     }
 
     log1pdata_mean_function <- function(x) {
-        return(log(x = (rowSums(x = expm1(x = x)) + pseudocount_use)/NCOL(x), base = base))
+        return(log(x = (rowSums_function(x = expm1(x = x)) + pseudocount_use) / NCOL(x), base = base))
     }
 
     if (is.null(feature_names)) {
@@ -1645,12 +1681,58 @@ calculate_markers <- function(expression_matrix,
         rownames(expression_matrix) <- feature_names
     }
 
+    if (is.character(cells1)) {
+        cells1 <- match(cells1, colnames(expression_matrix))
+        if (anyNA(cells1)) {
+            stop("cells1 contains cell names not found in colnames(expression_matrix).")
+        }
+    }
+    if (is.character(cells2)) {
+        cells2 <- match(cells2, colnames(expression_matrix))
+        if (anyNA(cells2)) {
+            stop("cells2 contains cell names not found in colnames(expression_matrix).")
+        }
+    }
+    if (anyNA(cells1) || any(cells1 < 1 | cells1 > ncol(expression_matrix) | cells1 != floor(cells1))) {
+        stop("cells1 must contain valid 1-based column indices of expression_matrix.")
+    }
+    if (anyNA(cells2) || any(cells2 < 1 | cells2 > ncol(expression_matrix) | cells2 != floor(cells2))) {
+        stop("cells2 must contain valid 1-based column indices of expression_matrix.")
+    }
+    if (anyDuplicated(cells1) || anyDuplicated(cells2)) {
+        stop("cells1 and cells2 must not contain duplicate cell indices.")
+    }
+
     if (check_cells_set_diff) {
         cells2 <- setdiff(cells2, cells1)
+    } else if (length(intersect(cells1, cells2)) > 0L) {
+        stop("cells1 and cells2 must be disjoint cell groups.")
     }
 
     if (length(cells2) == 0 || length(cells1) == 0) {
         return()
+    }
+
+    if (!is.null(rank_matrix)) {
+        if (!is.matrix(rank_matrix) ||
+            nrow(rank_matrix) != nrow(expression_matrix) ||
+            ncol(rank_matrix) != ncol(expression_matrix)) {
+            stop("rank_matrix must be a matrix with the same dimensions as expression_matrix.")
+        }
+        if (!is.null(rownames(rank_matrix))) {
+            row_map <- match(feature_names, rownames(rank_matrix))
+            if (anyNA(row_map)) {
+                stop("rank_matrix rownames do not match expression_matrix features.")
+            }
+            rank_matrix <- rank_matrix[row_map, , drop = FALSE]
+        }
+        if (!is.null(colnames(rank_matrix)) && !is.null(colnames(expression_matrix))) {
+            col_map <- match(colnames(expression_matrix), colnames(rank_matrix))
+            if (anyNA(col_map)) {
+                stop("rank_matrix colnames do not match expression_matrix cells.")
+            }
+            rank_matrix <- rank_matrix[, col_map, drop = FALSE]
+        }
     }
 
     indices <- c(cells1, cells2)
@@ -1664,6 +1746,32 @@ calculate_markers <- function(expression_matrix,
         yes = "avg_diff",
         no = paste0("avg_log", base_text, "FC")
     )
+    empty_markers_df <- function() {
+        df <- if (adjust_pvals) {
+            data.frame(
+                gene = character(0),
+                fc = numeric(0),
+                pct.1 = numeric(0),
+                pct.2 = numeric(0),
+                p_val = numeric(0),
+                p_val_adj = numeric(0),
+                avg_expr_group1 = numeric(0),
+                stringsAsFactors = FALSE
+            )
+        } else {
+            data.frame(
+                gene = character(0),
+                fc = numeric(0),
+                pct.1 = numeric(0),
+                pct.2 = numeric(0),
+                p_val = numeric(0),
+                avg_expr_group1 = numeric(0),
+                stringsAsFactors = FALSE
+            )
+        }
+        colnames(df)[2] <- fc_name
+        df
+    }
     mean_fxn <- switch(EXPR = used_slot,
         counts = counts_mean_function,
         data = switch(EXPR = norm_method,
@@ -1683,10 +1791,13 @@ calculate_markers <- function(expression_matrix,
         mask <- which(avg_expr_group1 >= avg_expr_threshold_group1)
 
         if (length(mask) == 0) {
-            return(data.frame())
+            return(empty_markers_df())
         }
 
         expression_matrix <- expression_matrix[mask, , drop = FALSE]
+        if (!is.null(rank_matrix)) {
+            rank_matrix <- rank_matrix[mask, , drop = FALSE]
+        }
         feature_names <- feature_names[mask]
         avg_expr_group1 <- avg_expr_group1[mask]
     }
@@ -1709,7 +1820,7 @@ calculate_markers <- function(expression_matrix,
         abs(fc_results[, 1]) >= logfc_threshold)
 
     if (length(mask) == 0) {
-        return(data.frame())
+        return(empty_markers_df())
     }
 
     expression_matrix <- expression_matrix[mask, , drop = FALSE]
@@ -1718,17 +1829,17 @@ calculate_markers <- function(expression_matrix,
     avg_expr_group1 <- avg_expr_group1[mask]
 
     if (is.null(rank_matrix)) {
-        rank_matrix <- matrix(nrow = nrow(expression_matrix), ncol = ncol(expression_matrix))
-
-        for (i in seq_len(nrow(expression_matrix))) {
-            rank_matrix[i, ] <- rank(expression_matrix[i, ], ties.method = "min")
+        dense_expr <- if (inherits(expression_matrix, "dgCMatrix")) {
+            as.matrix(expression_matrix)
+        } else {
+            expression_matrix
         }
+        rank_matrix <- matrixStats::rowRanks(dense_expr, ties.method = "min")
     } else {
         rank_matrix <- rank_matrix[mask, indices, drop = FALSE]
-    }
-
-    if (length(mask) == 1) {
-        rank_matrix <- matrix(rank_matrix, nrow = 1)
+        if (!is.integer(rank_matrix)) {
+            storage.mode(rank_matrix) <- "integer"
+        }
     }
 
     fc_results$gene <- feature_names

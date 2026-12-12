@@ -29,7 +29,8 @@ changes.
   last bits. For clean flat disjoint partitions, native C++ batch paths encode
   each partition once (`O(U * n)`) and accumulate pairs in exact 1.2.0 order
   (using exact two-pass `long double` compensated means matching R's
-  `mean.default()` and an `O(n)` sparse fallback for singleton-heavy pairs).
+  `mean.default()` and a linear-storage sparse fallback for singleton-heavy
+  pairs, with `O(p log p)` sorting of distinct pairs in scalar `disjointECSaverage()`).
   Unsupported, mixed-type, or missing-label inputs retain the R pairwise path.
 - Automatic SNN pruning (`get_highest_prune_param()`,
   `get_highest_prune_param_embedding()`) and kNN connected-component evolution
@@ -44,11 +45,20 @@ changes.
 - PCA graph stability constructs one neighborhood's graph matrices at a time.
   SNN-only workers do not retain an unused NN matrix. Shared graph construction
   is checked against the original primitives, including automatic pruning.
-- Final clustering (`assess_clustering_stability()`) groups resolution/seed
-  jobs into strided worker chunks (and PCA NN stability groups seed jobs into
-  contiguous chunks when `ncores > 1`), amortizing PSOCK IPC overhead while
-  restoring exact nested positions and seed order. The single-cluster-count
-  summary reuses the exact ECC already computed by merging.
+- Feature stability in PCA mode (`assess_feature_stability()`), PCA NN
+  stability (`assess_nn_stability()`), and final clustering
+  (`assess_clustering_stability()`) group jobs into balanced worker chunks
+  (contiguous seed chunks in Stages 1–2 and strided resolution/seed chunks in
+  Stage 3) when `ncores > 1`, reducing PSOCK task-scheduling and
+  result-collection overhead while restoring exact nested positions and seed
+  order. The single-cluster-count summary reuses the exact ECC already computed
+  by merging.
+- Wilcoxon rank-sum scoring (`src/wilcox.cpp::wilcox_test()`) clears only
+  touched rank-frequency slots per gene, accumulates tie statistics in `long
+  double`, and falls back to an `O(n log n)` pair sort when `max_rank` is
+  disproportionately large relative to the cell count. App generation and
+  marker helpers use `matrixStats::rowRanks()`, avoid quadratic `rbind()` loops,
+  and issue selective/batched `rhdf5::h5read()` calls.
 - Forced garbage collection is opt-in through
   `options(ClustAssess.force_gc = TRUE)`; normal R garbage collection remains active.
 
@@ -142,11 +152,13 @@ values (`NA` and `NaN`) are omitted. This keeps selected feature counts and cach
 embeddings consistent for integer, double, and fractional inputs.
 
 Stored feature UMAP embeddings are not used to calculate stability scores.
-However, computing them resets and consumes R's global RNG state. Later unseeded
-stochastic steps, such as custom `matrix_processing` or UMAP graph reduction,
-can therefore differ when toggling `compute_umap_embeddings`. Manage seeds in
-those steps if comparable results are required. Exact PCA and processors from
-`make_pca_matrix_processing()` do not depend on that intervening RNG state.
+However, computing them resets and consumes R's global RNG state. Later
+unseeded stochastic steps, such as custom `matrix_processing` processors, can
+therefore differ when toggling `compute_umap_embeddings` (built-in UMAP
+feature/graph repetitions set each repetition's seed explicitly). Manage seeds
+in custom processors if comparable results are required. Exact PCA and
+processors from `make_pca_matrix_processing()` do not depend on that
+intervening RNG state.
 
 No hidden cache is applied to arbitrary `matrix_processing` functions: equal
 feature sets need not imply equal ordered inputs, and caller code can have side

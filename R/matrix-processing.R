@@ -102,6 +102,9 @@ make_pca_matrix_processing <- function(actual_npcs = 30,
             extra_arguments,
             list(...)
         )
+        if ("retx" %in% names(call_arguments) && !isTRUE(call_arguments$retx)) {
+            stop("retx = FALSE is not supported because PCA coordinates are required.")
+        }
 
         if (method == "exact") {
             pca <- do.call(stats::prcomp, c(call_arguments, list(rank. = npc)))
@@ -115,7 +118,8 @@ make_pca_matrix_processing <- function(actual_npcs = 30,
             )
         }
 
-        embedding <- pca$x[, seq_len(npc), drop = FALSE]
+        n_returned <- min(npc, ncol(pca$x))
+        embedding <- pca$x[, seq_len(n_returned), drop = FALSE]
         rownames(embedding) <- rownames(dt_mtx)
         colnames(embedding) <- paste0("PC_", seq_len(ncol(embedding)))
         embedding

@@ -639,10 +639,10 @@ server_sandbox_metadata_panel_left <- function(id) {
                         k <- strsplit(input$metadata, "_")[[1]][2]
                         if (is_ecc) {
                             cl_method <- strsplit(names(pkg_env$stab_obj_left$ecc)[1], ";")[[1]][2]
-                            print(cl_method)
+                            ecc_key <- paste(sprintf("%06d", as.integer(k)), cl_method, sep = ";")
                             unique_values <- NULL
                             color_values <- NULL
-                            color_info <- pkg_env$stab_obj_left$ecc[[paste(sprintf("%06d", as.integer(k)), cl_method, sep = ";")]]
+                            color_info <- pkg_env$stab_obj_left$ecc[[ecc_key]][pkg_env$stab_obj_left$ecc_order[[ecc_key]]]
                         } else {
                             color_values <- rhdf5::h5read("stability.h5", paste0("colors/", k))
                             unique_values <- seq_len(as.integer(k))
@@ -650,7 +650,7 @@ server_sandbox_metadata_panel_left <- function(id) {
                         }
                     } else {
                         unique_values <- pkg_env$metadata_unique[[input$metadata]]
-                        color_values <- pkg_env$discrete_colors[[input$metadata]]
+                        color_values <- if (is.null(unique_values)) NULL else pkg_env$discrete_colors[[as.character(length(unique_values))]]
                         color_info <- pkg_env$metadata[[input$metadata]]
                     }
 
@@ -694,7 +694,7 @@ server_sandbox_metadata_panel_left <- function(id) {
                     }
                 } else {
                     unique_values <- pkg_env$metadata_unique[[input$metadata]]
-                    color_values <- pkg_env$metadata_colors[[input$metadata]]
+                    color_values <- if (is.null(unique_values)) NULL else pkg_env$discrete_colors[[as.character(length(unique_values))]]
                     color_info <- pkg_env$metadata[[input$metadata]]
                 }
 
@@ -833,10 +833,10 @@ server_sandbox_metadata_panel_right <- function(id) {
                         k <- strsplit(input$metadata, "_")[[1]][2]
                         if (is_ecc) {
                             cl_method <- strsplit(names(pkg_env$stab_obj_right$ecc)[1], ";")[[1]][2]
-                            print(cl_method)
+                            ecc_key <- paste(sprintf("%06d", as.integer(k)), cl_method, sep = ";")
                             unique_values <- NULL
                             color_values <- NULL
-                            color_info <- pkg_env$stab_obj_right$ecc[[paste(sprintf("%06d", as.integer(k)), cl_method, sep = ";")]]
+                            color_info <- pkg_env$stab_obj_right$ecc[[ecc_key]][pkg_env$stab_obj_right$ecc_order[[ecc_key]]]
                         } else {
                             color_values <- rhdf5::h5read("stability.h5", paste0("colors/", k))
                             unique_values <- seq_len(as.integer(k))
@@ -844,7 +844,7 @@ server_sandbox_metadata_panel_right <- function(id) {
                         }
                     } else {
                         unique_values <- pkg_env$metadata_unique[[input$metadata]]
-                        color_values <- pkg_env$discrete_colors[[input$metadata]]
+                        color_values <- if (is.null(unique_values)) NULL else pkg_env$discrete_colors[[as.character(length(unique_values))]]
                         color_info <- pkg_env$metadata[[input$metadata]]
                     }
 
@@ -881,7 +881,7 @@ server_sandbox_metadata_panel_right <- function(id) {
                         unique_values <- NULL
                         color_values <- NULL
                         color_info <- pkg_env$stab_obj_right$ecc[[paste(sprintf("%06d", as.integer(k)), cl_method, sep = ";")]]
-                        color_info <- color_info[pkg_env$stab_obj_rightt$ecc_order[[paste(sprintf("%06d", as.integer(k)), cl_method, sep = ";")]]]
+                        color_info <- color_info[pkg_env$stab_obj_right$ecc_order[[paste(sprintf("%06d", as.integer(k)), cl_method, sep = ";")]]]
                     } else {
                         color_values <- rhdf5::h5read("stability.h5", paste0("colors/", k))
                         unique_values <- seq_len(as.integer(k))
@@ -889,7 +889,7 @@ server_sandbox_metadata_panel_right <- function(id) {
                     }
                 } else {
                     unique_values <- pkg_env$metadata_unique[[input$metadata]]
-                    color_values <- pkg_env$discrete_colors[[input$metadata]]
+                    color_values <- if (is.null(unique_values)) NULL else pkg_env$discrete_colors[[as.character(length(unique_values))]]
                     color_info <- pkg_env$metadata[[input$metadata]]
                 }
 
@@ -995,11 +995,11 @@ server_sandbox_gene_panel_left <- function(id) {
                     }
                     if (length(input$gene_expr) > 1) {
                         unique_values <- c("other", "cells above threshold")
-                        color_values <- c("lightgray", "red")
+                        color_values <- c("FALSE" = "lightgray", "TRUE" = "red")
                         used_matrix <- matrixStats::colSums2(used_matrix >= input$expr_threshold) == length(input$gene_expr)
                     } else if (input$expr_threshold > 0) {
                         unique_values <- c("other", "cells above threshold")
-                        color_values <- c("lightgray", "red")
+                        color_values <- c("FALSE" = "lightgray", "TRUE" = "red")
                         used_matrix <- used_matrix >= input$expr_threshold
                     }
 
@@ -1034,12 +1034,12 @@ server_sandbox_gene_panel_left <- function(id) {
                     }
                     if (length(input$gene_expr) > 1) {
                         unique_values <- c("other", "cells above threshold")
-                        color_values <- c("lightgray", "red")
-                        used_matrix <- matrixStats::colSums2(used_matrix > input$expr_threshold) >= (length(input$gene_expr) - input$relaxation)
+                        color_values <- c("FALSE" = "lightgray", "TRUE" = "red")
+                        used_matrix <- matrixStats::colSums2(used_matrix >= input$expr_threshold) == length(input$gene_expr)
                     } else if (input$expr_threshold > 0) {
                         unique_values <- c("other", "cells above threshold")
-                        color_values <- c("lightgray", "red")
-                        used_matrix <- used_matrix > input$expr_threshold
+                        color_values <- c("FALSE" = "lightgray", "TRUE" = "red")
+                        used_matrix <- used_matrix >= input$expr_threshold
                     }
 
                     color_plot2(
@@ -1128,11 +1128,11 @@ server_sandbox_gene_panel_right <- function(id) {
                     }
                     if (length(input$gene_expr) > 1) {
                         unique_values <- c("other", "cells above threshold")
-                        color_values <- c("lightgray", "red")
+                        color_values <- c("FALSE" = "lightgray", "TRUE" = "red")
                         used_matrix <- matrixStats::colSums2(used_matrix >= input$expr_threshold) == length(input$gene_expr)
                     } else if (input$expr_threshold > 0) {
                         unique_values <- c("other", "cells above threshold")
-                        color_values <- c("lightgray", "red")
+                        color_values <- c("FALSE" = "lightgray", "TRUE" = "red")
                         used_matrix <- used_matrix >= input$expr_threshold
                     }
 
@@ -1167,12 +1167,12 @@ server_sandbox_gene_panel_right <- function(id) {
                     }
                     if (length(input$gene_expr) > 1) {
                         unique_values <- c("other", "cells above threshold")
-                        color_values <- c("lightgray", "red")
-                        used_matrix <- matrixStats::colSums2(used_matrix > input$expr_threshold) >= (length(input$gene_expr) - input$relaxation)
+                        color_values <- c("FALSE" = "lightgray", "TRUE" = "red")
+                        used_matrix <- matrixStats::colSums2(used_matrix >= input$expr_threshold) == length(input$gene_expr)
                     } else if (input$expr_threshold > 0) {
                         unique_values <- c("other", "cells above threshold")
-                        color_values <- c("lightgray", "red")
-                        used_matrix <- used_matrix > input$expr_threshold
+                        color_values <- c("FALSE" = "lightgray", "TRUE" = "red")
+                        used_matrix <- used_matrix >= input$expr_threshold
                     }
 
                     color_plot2(
@@ -1213,7 +1213,7 @@ server_sandbox_jsi <- function(id) {
             barcode_heatmap <- shiny::reactive({
                 shiny::req(input$jsi_k_1, input$jsi_k_2)
                 if (!is.na(as.numeric(input$jsi_k_1))) {
-                    clustering_1 <- as.matrix(pkg_env$stab_obj$mbs[[as.character(input$jsi_k_1)]])
+                    clustering_1 <- as.matrix(pkg_env$stab_obj_left$mbs[[as.character(input$jsi_k_1)]])
                     df_1 <- data.frame(clustering_1)
                 } else {
                     meta_category <- pkg_env$metadata[, input$jsi_k_1]
@@ -1221,7 +1221,7 @@ server_sandbox_jsi <- function(id) {
                 }
                 df_1$cell <- rownames(df_1)
                 if (!is.na(as.numeric(input$jsi_k_2))) {
-                    clustering_2 <- as.matrix(pkg_env$stab_obj$mbs[[as.character(input$jsi_k_2)]])
+                    clustering_2 <- as.matrix(pkg_env$stab_obj_right$mbs[[as.character(input$jsi_k_2)]])
                     df_2 <- data.frame(clustering_2)
                 } else {
                     meta_category <- pkg_env$metadata[, input$jsi_k_2]
@@ -1289,8 +1289,8 @@ server_sandbox_jsi <- function(id) {
                         barcode_heatmap()
                     }
                 },
-                height = plt_height(),
-                width = plt_width()
+                height = function() plt_height(),
+                width = function() plt_width()
             )
 
             heatmap_filetype <- shiny::reactive({

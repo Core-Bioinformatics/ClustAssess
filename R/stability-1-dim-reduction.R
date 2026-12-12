@@ -123,9 +123,11 @@ assess_feature_stability <- function(data_matrix,
                                          # check using RhpcBLASctl::blas_get_num_procs()
                                          actual_npcs <- min(actual_npcs, max(1L, ncol(dt_mtx) %/% 2))
                                          control_blas <- is_package_installed("RhpcBLASctl")
-                                         if (control_blas) RhpcBLASctl::blas_set_num_threads(foreach::getDoParWorkers())
+                                         if (control_blas) {
+                                             RhpcBLASctl::blas_set_num_threads(foreach::getDoParWorkers())
+                                             on.exit(RhpcBLASctl::blas_set_num_threads(1), add = TRUE)
+                                         }
                                          embedding <- stats::prcomp(x = dt_mtx, rank. = actual_npcs)$x
-                                         if (control_blas) RhpcBLASctl::blas_set_num_threads(1)
 
                                          rownames(embedding) <- rownames(dt_mtx)
                                          colnames(embedding) <- paste0("PC_", seq_len(ncol(embedding)))
@@ -317,112 +319,156 @@ assess_feature_stability <- function(data_matrix,
 
         all_vars <- ls()
         seed <- 0
+        seed_chunk <- NULL
 
         # send the name of the umap arguments
         # The results come in seed order, whatever order the workers finish in.
+        # In PCA mode with multiple workers, chunk contiguous seed ranges to reduce
+        # foreach task scheduling and result-collection overhead while keeping seed order.
         partitions_list[[step]] <- tryCatch(
-            foreach::foreach(
-                seed = seed_sequence,
-                .inorder = TRUE,
-                .noexport = all_vars[!(all_vars %in% needed_vars)],
-                .export = c("run_optional_gc", "getNNmatrix", "get_highest_prune_param", "highest_prune_param_cpp"),
-                .packages = package_needed
-            ) %dopar% {
-            if (graph_reduction_type == "UMAP") {
-                row_names <- rownames(shared_embedding)
-                # calculate the umap embedding from the seed of the
-                # repetition, as graph stability does; a `seed` given in
-                # `umap_arguments` is replaced by that seed
-                set.seed(seed)
-                if ("seed" %in% names(umap_arguments)) {
-                    umap_arguments$seed <- seed
-                }
-
-                ump_embedding <- do.call(
-                    uwot::umap,
-                    c(
-                        list(X = shared_embedding),
-                        umap_arguments
-                    )
+            if (graph_reduction_type == "PCA" && ncores > 1L && length(seed_sequence) > ncores) {
+                n_chunks <- min(as.integer(ncores), length(seed_sequence))
+                seed_chunks <- split(
+                    seed_sequence,
+                    sort(rep(seq_len(n_chunks), length.out = length(seed_sequence)))
                 )
-                colnames(ump_embedding) <- paste0("UMAP_", seq_len(ncol(ump_embedding)))
-                rownames(ump_embedding) <- row_names
-                run_optional_gc()
+                chunked_results <- foreach::foreach(
+                    seed_chunk = seed_chunks,
+                    .inorder = TRUE,
+                    .noexport = c(all_vars[!(all_vars %in% needed_vars)], "seed_chunks", "n_chunks"),
+                    .export = c("run_optional_gc", "getNNmatrix", "get_highest_prune_param", "highest_prune_param_cpp"),
+                    .packages = package_needed
+                ) %dopar% {
+                    lapply(seed_chunk, function(seed) {
+                        cluster_results <- lapply(resolution, function(r) {
+                            cl_res <- do.call(
+                                clustering_functions,
+                                c(
+                                    list(
+                                        object = shared_neigh_matrix,
+                                        resolution = r,
+                                        seed = seed
+                                    ),
+                                    clustering_arguments
+                                )
+                            )
 
-                # build the nn and snn graphs and apply graph clustering
-                used_n_neigh <- min(20, ncells - 1)
-                if (prune_value >= 0) {
-                    umap_neigh_matrix <- getNNmatrix(
-                        RANN::nn2(ump_embedding, k = used_n_neigh)$nn.idx,
-                        used_n_neigh,
-                        0,
-                        prune_value
-                    )$snn
-                } else {
-                    umap_neigh_matrix <- get_highest_prune_param(
-                        nn_matrix = getNNmatrix(
-                            RANN::nn2(ump_embedding, k = used_n_neigh)$nn.idx,
-                            used_n_neigh,
-                            0,
-                            -1
-                        )$nn,
-                        n_neigh = used_n_neigh
-                    )$adj_matrix
-                }
-                rownames(umap_neigh_matrix) <- row_names
-                colnames(umap_neigh_matrix) <- row_names
-
-                # apply graph clustering to the snn graph
-                cluster_results <- lapply(resolution, function(r) {
-                    cl_res <- do.call(
-                        clustering_functions,
-                        c(
                             list(
-                                object = umap_neigh_matrix,
-                                resolution = r,
+                                mb = cl_res,
+                                freq = 1,
                                 seed = seed
-                            ),
-                            clustering_arguments
+                            )
+                        })
+
+                        names(cluster_results) <- as.character(resolution)
+                        cluster_results
+                    })
+                }
+                unlist(chunked_results, recursive = FALSE, use.names = FALSE)
+            } else {
+                foreach::foreach(
+                    seed = seed_sequence,
+                    .inorder = TRUE,
+                    .noexport = all_vars[!(all_vars %in% needed_vars)],
+                    .export = c("run_optional_gc", "getNNmatrix", "get_highest_prune_param", "highest_prune_param_cpp"),
+                    .packages = package_needed
+                ) %dopar% {
+                    if (graph_reduction_type == "UMAP") {
+                        row_names <- rownames(shared_embedding)
+                        # calculate the umap embedding from the seed of the
+                        # repetition, as graph stability does; a `seed` given in
+                        # `umap_arguments` is replaced by that seed
+                        set.seed(seed)
+                        if ("seed" %in% names(umap_arguments)) {
+                            umap_arguments$seed <- seed
+                        }
+
+                        ump_embedding <- do.call(
+                            uwot::umap,
+                            c(
+                                list(X = shared_embedding),
+                                umap_arguments
+                            )
                         )
-                    )
+                        colnames(ump_embedding) <- paste0("UMAP_", seq_len(ncol(ump_embedding)))
+                        rownames(ump_embedding) <- row_names
+                        run_optional_gc()
 
-                    # return the clustering
-                    list(
-                        mb = cl_res,
-                        freq = 1,
-                        seed = seed
-                    )
-                })
+                        # build the nn and snn graphs and apply graph clustering
+                        used_n_neigh <- min(20, ncells - 1)
+                        if (prune_value >= 0) {
+                            umap_neigh_matrix <- getNNmatrix(
+                                RANN::nn2(ump_embedding, k = used_n_neigh)$nn.idx,
+                                used_n_neigh,
+                                0,
+                                prune_value
+                            )$snn
+                        } else {
+                            umap_neigh_matrix <- get_highest_prune_param(
+                                nn_matrix = getNNmatrix(
+                                    RANN::nn2(ump_embedding, k = used_n_neigh)$nn.idx,
+                                    used_n_neigh,
+                                    0,
+                                    -1
+                                )$nn,
+                                n_neigh = used_n_neigh
+                            )$adj_matrix
+                        }
+                        rownames(umap_neigh_matrix) <- row_names
+                        colnames(umap_neigh_matrix) <- row_names
 
-                names(cluster_results) <- as.character(resolution)
-                return(cluster_results)
-            }
+                        # apply graph clustering to the snn graph
+                        cluster_results <- lapply(resolution, function(r) {
+                            cl_res <- do.call(
+                                clustering_functions,
+                                c(
+                                    list(
+                                        object = umap_neigh_matrix,
+                                        resolution = r,
+                                        seed = seed
+                                    ),
+                                    clustering_arguments
+                                )
+                            )
 
-            # apply graph clustering to the snn graph
-            cluster_results <- lapply(resolution, function(r) {
-                cl_res <- do.call(
-                    clustering_functions,
-                    c(
+                            # return the clustering
+                            list(
+                                mb = cl_res,
+                                freq = 1,
+                                seed = seed
+                            )
+                        })
+
+                        names(cluster_results) <- as.character(resolution)
+                        return(cluster_results)
+                    }
+
+                    # apply graph clustering to the snn graph
+                    cluster_results <- lapply(resolution, function(r) {
+                        cl_res <- do.call(
+                            clustering_functions,
+                            c(
+                                list(
+                                    object = shared_neigh_matrix,
+                                    resolution = r,
+                                    seed = seed
+                                ),
+                                clustering_arguments
+                            )
+                        )
+
+                        # return the clustering
                         list(
-                            object = shared_neigh_matrix,
-                            resolution = r,
+                            mb = cl_res,
+                            freq = 1,
                             seed = seed
-                        ),
-                        clustering_arguments
-                    )
-                )
+                        )
+                    })
 
-                # return the clustering
-                list(
-                    mb = cl_res,
-                    freq = 1,
-                    seed = seed
-                )
-            })
-
-            names(cluster_results) <- as.character(resolution)
-            cluster_results
-        },
+                    names(cluster_results) <- as.character(resolution)
+                    cluster_results
+                }
+            },
         finally = {
             if (use_shared_obj) {
                 if (graph_reduction_type == "PCA" && exists("shared_neigh_matrix", inherits = FALSE)) {
@@ -625,7 +671,18 @@ plot_feature_per_resolution_stability_boxplot <- function(feature_object_list,
         stats::aggregate(ecc ~ step_index + feature_set, final_melt_df, max)
     text_position$ecc <- max(text_position$ecc) + (max(final_melt_df$ecc) - min(final_melt_df$ecc)) / 100
 
-    geom_function <- ifelse(violin_plot, ggplot2::geom_violin, ggplot2::geom_boxplot)
+    geom_layer <- if (violin_plot) {
+        ggplot2::geom_violin(
+            position = ggplot2::position_dodge(width = dodge_width),
+            width = boxplot_width
+        )
+    } else {
+        ggplot2::geom_boxplot(
+            position = ggplot2::position_dodge(width = dodge_width),
+            width = boxplot_width,
+            outlier.shape = NA
+        )
+    }
     # return the ggplot object
     ggplot2::ggplot(
         final_melt_df,
@@ -635,11 +692,7 @@ plot_feature_per_resolution_stability_boxplot <- function(feature_object_list,
             fill = .data$feature_set
         )
     ) +
-        geom_function(
-            position = ggplot2::position_dodge(width = dodge_width),
-            width = boxplot_width,
-            outlier.shape = NA
-        ) +
+        geom_layer +
         ggplot2::geom_text(
             data = text_position,
             ggplot2::aes(label = final_steps_df$step),

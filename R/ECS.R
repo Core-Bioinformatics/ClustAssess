@@ -485,11 +485,24 @@ ppr_partition <- function(clustering, alpha = 0.9) {
 
 # Create the cluster-induced element graph for overlapping clustering
 make_cielg_overlapping <- function(bipartite_adj) {
-    proj1 <- diag(x = 1 / rowSums(bipartite_adj), nrow = nrow(bipartite_adj)) %*%
+    col_sums <- colSums(bipartite_adj)
+    nonzero_cols <- col_sums > 0
+    if (!any(nonzero_cols)) {
+        stop("Every element of clustering_result must be in at least one cluster.")
+    }
+    bipartite_adj <- bipartite_adj[, nonzero_cols, drop = FALSE]
+    col_sums <- col_sums[nonzero_cols]
+
+    row_sums <- rowSums(bipartite_adj)
+    if (any(row_sums <= 0)) {
+        stop("Every element of clustering_result must be in at least one cluster.")
+    }
+
+    proj1 <- diag(x = 1 / row_sums, nrow = nrow(bipartite_adj)) %*%
         bipartite_adj
 
     proj2 <- bipartite_adj %*%
-        diag(x = 1 / colSums(bipartite_adj), nrow = ncol(bipartite_adj))
+        diag(x = 1 / col_sums, nrow = ncol(bipartite_adj))
     projected_adj <- proj1 %*% t(proj2)
 
     cielg <- igraph::graph_from_adjacency_matrix(projected_adj,
@@ -669,24 +682,25 @@ numerical_ppr_scores <- function(cielg, clustering, ppr_implementation = "prpack
         stop("ppr_implementation argument must be one of prpack or power_iteration")
     }
 
-    # keep track of all clusters an element is a member of
+    n_vertices <- igraph::vcount(cielg)
+    ppr_scores <- matrix(0, nrow = n_vertices, ncol = n_vertices)
+
+    # Only hierarchical clusterings guarantee identical transition probabilities
+    # for vertices sharing the same ancestor cluster list; weighted overlapping
+    # clusterings can share support with different weights and must be solved
+    # per vertex. Always index by integer vertex positions (not element names).
+    use_group_shortcut <- isTRUE(clustering@is_hierarchical)
     elementgroupList <- list()
-    for (i in seq_along(clustering@elm2clu_dict)) {
-        element <- names(clustering)[i]
-        # collapse clusters into single string
-        clusters <- paste(clustering@elm2clu_dict[[i]], collapse = ",")
-
-        elementgroupList[[clusters]] <- c(elementgroupList[[clusters]], element)
+    if (use_group_shortcut) {
+        for (i in seq_along(clustering@elm2clu_dict)) {
+            clusters <- paste(clustering@elm2clu_dict[[i]], collapse = ",")
+            elementgroupList[[clusters]] <- c(elementgroupList[[clusters]], i)
+        }
     }
-
-    ppr_scores <- matrix(0,
-        nrow = igraph::vcount(cielg),
-        ncol = igraph::vcount(cielg)
-    )
 
     # we have to calculate the ppr for each connected component
     comps <- igraph::components(cielg)
-    for (i.comp in 1:comps$no) {
+    for (i.comp in seq_len(comps$no)) {
         members <- which(comps$membership == i.comp)
         clustergraph <- igraph::induced_subgraph(cielg, members, impl = "auto")
         cc_ppr_scores <- matrix(0,
@@ -698,9 +712,14 @@ numerical_ppr_scores <- function(cielg, clustering, ppr_implementation = "prpack
             W_matrix <- get_sparse_transition_matrix(clustergraph)
         }
 
-        elementgroups <- find_groups_in_cluster(members, elementgroupList)
+        elementgroups <- if (use_group_shortcut) {
+            find_groups_in_cluster(members, elementgroupList)
+        } else {
+            as.list(members)
+        }
+
         for (elementgroup in elementgroups) {
-            # we only have to solve for the ppr distribution once per group
+            # we only have to solve for the ppr distribution once per symmetric group
             vertex.index <- match(elementgroup[1], members)
             if (ppr_implementation == "prpack") {
                 pers <- rep(0, length = length(members))
@@ -723,7 +742,7 @@ numerical_ppr_scores <- function(cielg, clustering, ppr_implementation = "prpack
                 )
             }
 
-            # the other vertices in the group are permutations of that solution
+            # the other vertices in a symmetric hierarchical group are permutations of that solution
             elgroup.size <- length(elementgroup)
             if (elgroup.size >= 2) {
                 for (i2 in 2:elgroup.size) {
@@ -738,6 +757,35 @@ numerical_ppr_scores <- function(cielg, clustering, ppr_implementation = "prpack
         ppr_scores[members, members] <- cc_ppr_scores
     }
     return(ppr_scores)
+}
+
+extract_explicit_element_names <- function(x) {
+    if (inherits(x, "hclust")) {
+        return(x$labels)
+    }
+    if (is.matrix(x) || inherits(x, "Matrix")) {
+        return(rownames(x))
+    }
+    names(x)
+}
+
+validate_clustering_element_names <- function(object_list) {
+    ref_names <- NULL
+    for (obj in object_list) {
+        obj_names <- extract_explicit_element_names(obj)
+        if (is.null(obj_names)) {
+            next
+        }
+        if (anyNA(obj_names)) {
+            stop("Not all elements of the clusterings are the same.")
+        }
+        if (is.null(ref_names)) {
+            ref_names <- obj_names
+        } else if (length(obj_names) != length(ref_names) || any(obj_names != ref_names)) {
+            stop("Not all elements of the clusterings are the same.")
+        }
+    }
+    invisible(TRUE)
 }
 
 # utility function to get a row-normalized sparse transition matrix
@@ -837,8 +885,7 @@ element_sim_matrix <- function(clustering_list,
         is.matrix(x) || inherits(x, "hclust") || inherits(x, "Matrix")
     })
 
-    if (any(are_all_flat_disjoint == FALSE) &&
-        any(are_all_viable_objects == FALSE)) {
+    if (any(!are_all_flat_disjoint & !are_all_viable_objects)) {
         stop("Please ensure each entry in clustering_list is from these following classes: numeric, factor, character, matrix, Matrix, hclust.")
     }
 
@@ -851,6 +898,8 @@ element_sim_matrix <- function(clustering_list,
         ))
     }
 
+    validate_clustering_element_names(clustering_list)
+
     clustering_list <- create_clustering_list(
         object_list = clustering_list,
         alpha = alpha,
@@ -862,32 +911,36 @@ element_sim_matrix <- function(clustering_list,
     )
 
     n.clusterings <- length(clustering_list)
-    sim_matrix <- matrix(NA, nrow = n.clusterings, ncol = n.clusterings)
-    for (i in 1:(n.clusterings - 1)) {
-        i.aff <- clustering_list[[i]]@affinity_matrix
-        for (j in (i + 1):n.clusterings) {
-            j.aff <- clustering_list[[j]]@affinity_matrix
-
-            sim_matrix[i, j] <- mean(corrected_L1(i.aff, j.aff, alpha))
+    sim_matrix <- matrix(NA_real_, nrow = n.clusterings, ncol = n.clusterings)
+    if (n.clusterings >= 2L) {
+        n_el <- clustering_list[[1]]@n_elements
+        for (i in seq_len(n.clusterings)) {
+            if (clustering_list[[i]]@n_elements != n_el) {
+                stop("The clusterings do not have the same length.")
+            }
+        }
+        for (i in seq_len(n.clusterings - 1L)) {
+            i.aff <- clustering_list[[i]]@affinity_matrix
+            for (j in seq.int(i + 1L, n.clusterings)) {
+                j.aff <- clustering_list[[j]]@affinity_matrix
+                sim_val <- mean(corrected_L1(i.aff, j.aff, alpha))
+                sim_matrix[i, j] <- sim_val
+                sim_matrix[j, i] <- sim_val
+            }
         }
     }
     diag(sim_matrix) <- 1
 
     if (output_type == "matrix") {
-        for (i in 1:(n.clusterings - 1)) {
-            for (j in (i + 1):n.clusterings) {
-                sim_matrix[j, i] <- sim_matrix[i, j]
-            }
-        }
         return(sim_matrix)
     }
 
     sim_matrix <- data.frame(
         i.clustering = rep(
-            1:n.clusterings,
+            seq_len(n.clusterings),
             n.clusterings
         ),
-        j.clustering = rep(1:n.clusterings,
+        j.clustering = rep(seq_len(n.clusterings),
             each = n.clusterings
         ),
         element_sim = c(sim_matrix)
@@ -909,6 +962,9 @@ element_sim_matrix_flat_disjoint <- function(mb_list,
     n_clusterings <- length(mb_list)
 
     if (n_clusterings == 1) {
+        if (output_type == "data.frame") {
+            return(data.frame(i.clustering = 1L, j.clustering = 1L, element_sim = 1))
+        }
         return(matrix(1, nrow = 1, ncol = 1))
     }
 
@@ -1223,19 +1279,21 @@ merge_partitions_ecs <- function(partition_list, ecs_thresh = 0.99) {
         # remove the partition group of the second partition that will be merged
         partition_groups[[as.character(second_cluster)]] <- NULL
 
-        # update the similarities in a single-linkeage fashion
-        # iterate only through the names of the groups of partitions, as the others
-        # are already filled with NAs
+        # update both triangles symmetrically under complete linkage so
+        # which.max(sim_matrix) never selects an obsolete similarity value
         for (i in as.numeric(names(partition_groups))) {
-            if (first_cluster < i) {
-                if (!is.na(sim_matrix[first_cluster, i])) {
-                    sim_matrix[first_cluster, i] <- min(sim_matrix[first_cluster, i], sim_matrix[second_cluster, i], sim_matrix[i, second_cluster], na.rm = T)
-                }
-            } else {
-                if (!is.na(sim_matrix[i, first_cluster])) {
-                    sim_matrix[i, first_cluster] <- min(sim_matrix[i, first_cluster], sim_matrix[second_cluster, i], sim_matrix[i, second_cluster], na.rm = T)
-                }
+            if (i == first_cluster) {
+                next
             }
+            new_sim <- min(
+                sim_matrix[first_cluster, i],
+                sim_matrix[i, first_cluster],
+                sim_matrix[second_cluster, i],
+                sim_matrix[i, second_cluster],
+                na.rm = TRUE
+            )
+            sim_matrix[first_cluster, i] <- new_sim
+            sim_matrix[i, first_cluster] <- new_sim
         }
 
         sim_matrix[second_cluster, ] <- NA
@@ -1352,6 +1410,9 @@ merge_partitions <- function(partition_list,
     # Missing labels are compared as 1.2.0 compared them; where it failed,
     # the comparison stops with a clear error. A single partition is returned
     # as it is, missing labels included.
+    if (length(partition_list) > 1L) {
+        validate_clustering_element_names(lapply(partition_list, `[[`, "mb"))
+    }
     if (ecs_thresh == 1 && length(partition_list) > 1 && has_missing_labels(partition_list)) {
         part_list <- merge_partitions_with_missing_labels(partition_list)
     } else if (ecs_thresh == 1) {
@@ -1510,8 +1571,7 @@ element_consistency <- function(clustering_list,
         is.matrix(x) | inherits(x, "Matrix") | inherits(x, "hclust")
     })
 
-    if (any(are_all_flat_disjoint == FALSE) &&
-        any(are_all_viable_objects == FALSE)) {
+    if (any(!are_all_flat_disjoint & !are_all_viable_objects)) {
         stop("Please ensure each entry in clustering_list is from these following classes: numeric, factor, character, matrix, Matrix, hclust.")
     }
 
@@ -1531,6 +1591,8 @@ element_consistency <- function(clustering_list,
 
         return(final_clustering_list$ecc)
     }
+
+    validate_clustering_element_names(clustering_list)
 
     clustering_list <- create_clustering_list(
         object_list = clustering_list,
@@ -1602,17 +1664,19 @@ weighted_element_consistency <- function(clustering_list,
 
     if (n_clusterings <= 1) {
         stop("At least two clusterings are required to calculate the consistency.")
-        # TODO delete following lines
-        if (calculate_sim_matrix) {
-            ecs_matrix[1, 1] <- 1
-            return(list(ecc = rep(0, length(clustering_list[[1]])), ecs_matrix = ecs_sim_matrix))
-        }
-
-        return(rep(0, length(clustering_list[[1]])))
     }
 
     if (is.null(weights)) {
         weights <- rep(1, n_clusterings)
+    } else {
+        if (!is.numeric(weights) || length(weights) != n_clusterings ||
+            any(!is.finite(weights)) || any(weights < 0)) {
+            stop("weights must be a finite non-negative numeric vector of the same length as clustering_list.")
+        }
+        total_w <- sum(weights)
+        if (!is.finite(total_w) || total_w * (total_w - 1) / 2 <= 0) {
+            stop("weights must sum to a value greater than 1.")
+        }
     }
 
     # Fast native path preserving exact 1.2.0 IEEE-754 arithmetic, summation
@@ -1875,11 +1939,12 @@ element_agreement <- function(reference_clustering,
         ))
     }
 
-    if (any(are_all_flat_disjoint == FALSE &&
-        are_all_viable_objects == FALSE) ||
+    if (any(!are_all_flat_disjoint & !are_all_viable_objects) ||
         !(inherits(reference_clustering, c("numeric", "integer", "factor", "character", "matrix", "Matrix", "hclust")))) {
         stop("Please ensure reference_clustering and each entry in clustering_list is from these following classes: numeric, factor, character, matrix, Matrix, hclust.")
     }
+
+    validate_clustering_element_names(c(list(reference_clustering), clustering_list))
 
     clustering_list <- create_clustering_list(
         object_list = clustering_list,
@@ -1938,6 +2003,7 @@ element_agreement_flat_disjoint <- function(reference_clustering,
             stop("The partitions do not have the same length")
         }
     }
+    validate_clustering_element_names(c(list(reference_clustering), clustering_list))
 
     validate_flat_membership_labels(reference_clustering)
 
@@ -2083,9 +2149,15 @@ setMethod(
     signature(clustering_result = "numeric"),
     function(clustering_result,
              alpha = 0.9) {
-        # convert to character
+        # preserve full double equality instead of text rounding while keeping NAs
         element.names <- names(clustering_result)
-        clustering_result <- as.character(clustering_result)
+        non_na <- !is.na(clustering_result)
+        encoded <- rep(NA_character_, length(clustering_result))
+        if (any(non_na)) {
+            vals <- clustering_result[non_na]
+            encoded[non_na] <- as.character(match(vals, unique(vals)))
+        }
+        clustering_result <- encoded
         names(clustering_result) <- element.names
 
         # create Clustering object in separate function

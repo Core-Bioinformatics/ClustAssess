@@ -268,10 +268,10 @@ ui_comparison_gene_panel <- function(id, draw_line) {
                 create = I("
                     function(input, callback) {
                         var transformedInput = input.toUpperCase();
-                        var transformedInput = transformedInput.replace('-', '');
-                        var transformedInput = transformedInput.replace('_', '');
-                        var transformedInput = transformedInput.replace(' ', '');
-                        var transformedInput = transformedInput.replace('\\.', '');
+                        transformedInput = transformedInput.replace(/-/g, '');
+                        transformedInput = transformedInput.replace(/_/g, '');
+                        transformedInput = transformedInput.replace(/ /g, '');
+                        transformedInput = transformedInput.replace(/\\./g, '');
 
                         if (!(transformedInput in globalGenes)) {
                             var selectizeInstance = this;
@@ -568,10 +568,10 @@ ui_comparison_gene_heatmap <- function(id) {
                     create = I("
                         function(input, callback) {
                             var transformedInput = input.toUpperCase();
-                            var transformedInput = transformedInput.replace('-', '');
-                            var transformedInput = transformedInput.replace('_', '');
-                            var transformedInput = transformedInput.replace(' ', '');
-                            var transformedInput = transformedInput.replace('\\.', '');
+                            transformedInput = transformedInput.replace(/-/g, '');
+                            transformedInput = transformedInput.replace(/_/g, '');
+                            transformedInput = transformedInput.replace(/ /g, '');
+                            transformedInput = transformedInput.replace(/\\./g, '');
                             console.log('working on ' + transformedInput);
 
                             if (!(transformedInput in globalGenes)) {
@@ -772,7 +772,7 @@ ui_comparison_enrichment <- function(id) {
             shiny::numericInput(
                 inputId = ns("top_n_markers"),
                 label = "Select the number of top markers (-1 for all)",
-                min = 1, max = 200, value = 30, step = 1
+                min = -1, max = 200, value = 30, step = 1
             ),
             shinyWidgets::radioGroupButtons(
                 inputId = ns("group"),
@@ -974,24 +974,30 @@ server_cell_annotation <- function(id) {
 
                 shiny::isolate({
                     shiny::req(!is.null(group_names), !is.null(group_clusters), !is.null(group_names[[1]]))
-                    recode_args <- list(".x" = mtd_temp_df[[selected_clusters]])
+                    orig_vals <- as.character(mtd_temp_df[[selected_clusters]])
+                    new_vals <- orig_vals
 
                     for (i in seq_len(nclasses)) {
                         group_name <- group_names[[i]]
                         group_cluster <- group_clusters[[i]]
 
-                        if (group_name == "") {
+                        if (is.null(group_name) || group_name == "") {
                             next
                         }
 
-                        for (grp_cluster in group_cluster) {
-                            recode_args[[grp_cluster]] <- group_name
-                        }
+                        new_vals[orig_vals %in% as.character(group_cluster)] <- group_name
                     }
 
-                    new_mtd <- do.call(dplyr::recode, recode_args)
+                    new_mtd <- factor(new_vals)
                     mtd_temp_df[[ann_name]] <- new_mtd
-                    unique_list[[ann_name]] <- group_names[group_names != ""]
+                    unique_list[[ann_name]] <- levels(new_mtd)
+                    n_levels_key <- as.character(length(unique_list[[ann_name]]))
+                    if (!(n_levels_key %in% names(pkg_env$discrete_colors))) {
+                        pkg_env$discrete_colors[[n_levels_key]] <- generate_colours(
+                            length(unique_list[[ann_name]]),
+                            list(h = c(0, 360), s = c(0.1, 0.5), l = c(0.6, 0.85))
+                        )
+                    }
 
                     pkg_env$metadata_temp(mtd_temp_df)
                     pkg_env$metadata_unique_temp(unique_list)
@@ -1077,6 +1083,13 @@ server_metadata_split <- function(id) {
                     new_mtd_vals <- factor(paste(mtd_temp_df[[first_mtd]], mtd_temp_df[[second_mtd]], sep = "_"))
                     mtd_temp_df[[new_mtd]] <- new_mtd_vals
                     unique_list[[new_mtd]] <- levels(new_mtd_vals)
+                    n_levels_key <- as.character(length(unique_list[[new_mtd]]))
+                    if (!(n_levels_key %in% names(pkg_env$discrete_colors))) {
+                        pkg_env$discrete_colors[[n_levels_key]] <- generate_colours(
+                            length(unique_list[[new_mtd]]),
+                            list(h = c(0, 360), s = c(0.1, 0.5), l = c(0.6, 0.85))
+                        )
+                    }
 
                     pkg_env$metadata_temp(mtd_temp_df)
                     pkg_env$metadata_unique_temp(unique_list)
@@ -1269,6 +1282,10 @@ server_comparison_markers <- function(id, k_choices) {
 
                 shinyjs::disable("markers_button")
                 shinyjs::html("marker_text", "Calculating the markers...")
+                on.exit({
+                    shinyjs::enable("markers_button")
+                    shinyjs::html("marker_text", "")
+                }, add = TRUE)
 
                 if ("genes" %in% names(pkg_env)) {
                     markers_result <- calculate_markers_shiny(
@@ -1295,24 +1312,25 @@ server_comparison_markers <- function(id, k_choices) {
                 }
 
 
-                markers_result <- markers_result %>%
-                    dplyr::filter(.data$p_val_adj <= input$pval)
-
-                if (nrow(markers_result) == 0) {
+                if (is.null(markers_result) || nrow(markers_result) == 0L) {
                     shinyjs::show("markers_dt")
                     shinyjs::show("markers_download_button")
-                    shinyjs::enable("markers_button")
-                    shinyjs::html("marker_text", "")
                     return(NULL)
                 }
 
-                    
+                markers_result <- markers_result %>%
+                    dplyr::filter(.data$p_val_adj <= input$pval)
+
+                if (nrow(markers_result) == 0L) {
+                    shinyjs::show("markers_dt")
+                    shinyjs::show("markers_download_button")
+                    return(NULL)
+                }
+
                 markers_result <- dplyr::arrange(markers_result, dplyr::desc(.data$avg_log2FC), .data$p_val_adj)
 
                 shinyjs::show("markers_dt")
                 shinyjs::show("markers_download_button")
-                shinyjs::enable("markers_button")
-                shinyjs::html("marker_text", "")
 
                 return(markers_result)
             }) %>% shiny::bindEvent(input$markers_button)
@@ -1337,27 +1355,29 @@ server_comparison_markers <- function(id, k_choices) {
                 shiny::req(mk_df)
                 current_rows <- sort(current_rows)
                 mk_df <- mk_df[current_rows, , drop = FALSE]
-                index_negative <- 1
-                while (index_negative <= nrow(mk_df) && mk_df$avg_log2FC[index_negative] >= 0) {
-                    index_negative <- index_negative + 1
-                }
-
                 all_genes <- mk_df$gene
 
-                genes_group1 <- NULL
-                if (index_negative > 1) {
-                    genes_group1 <- all_genes[seq_len(index_negative - 1)]
+                g1_df <- mk_df[mk_df$avg_log2FC >= 0, , drop = FALSE]
+                genes_group1 <- if (nrow(g1_df) > 0L) {
+                    g1_df <- dplyr::arrange(g1_df, dplyr::desc(.data$avg_log2FC), .data$p_val_adj)
+                    as.vector(g1_df$gene)
+                } else {
+                    NULL
                 }
 
-                genes_group2 <- NULL
-                if (index_negative <= length(all_genes)) {
-                    genes_group2 <- all_genes[seq(from = index_negative, to = length(all_genes))]
+                g2_df <- mk_df[mk_df$avg_log2FC < 0, , drop = FALSE]
+                genes_group2 <- if (nrow(g2_df) > 0L) {
+                    # Order group 2 markers by strongest negative effect first
+                    g2_df <- dplyr::arrange(g2_df, .data$avg_log2FC, .data$p_val_adj)
+                    as.vector(g2_df$gene)
+                } else {
+                    NULL
                 }
 
                 return(list(
                     all_genes = all_genes,
-                    group_1 = as.vector(genes_group1),
-                    group_2 = as.vector(genes_group2)
+                    group_1 = genes_group1,
+                    group_2 = genes_group2
                 ))
             })
 
@@ -1989,7 +2009,7 @@ server_comparison_gene_panel <- function(id) {
                         color_info = used_matrix,
                         sort_cells = input$gene_pt_order,
                         cell_mask = metadata_mask,
-                        colour_values = color_values(50),
+                        colour_values = if (is.function(color_values)) color_values(50) else color_values,
                         pt_size = input$gene_pt_size,
                         axis_titles_only = input$gene_axis_titles_only,
                         value_cap = value_cap,
@@ -2139,6 +2159,7 @@ server_comparison_gene_panel <- function(id) {
 
                     tmp_dir <- tempfile(pattern = "gene_plots_")
                     dir.create(tmp_dir, recursive = TRUE, showWarnings = FALSE)
+                    on.exit(unlink(tmp_dir, recursive = TRUE), add = TRUE)
 
                     pdf_files <- vapply(input$gene_expr, FUN.VALUE = character(1), FUN = function(gene_name) {
                         safe_gene <- gsub("[^A-Za-z0-9._-]", "_", gene_name)
@@ -2249,7 +2270,12 @@ server_comparison_metadata_table_barplot <- function(id) {
                 dimnames(cont_table) <- dmn
                 shiny::req(sbgrp1 %in% rownames(cont_table), sbgrp2 %in% colnames(cont_table))
 
-                return(cont_table[sbgrp1, sbgrp2, drop = FALSE])
+                full_row_totals <- rowSums(cont_table)[sbgrp1]
+                full_col_totals <- colSums(cont_table)[sbgrp2]
+                sub_table <- cont_table[sbgrp1, sbgrp2, drop = FALSE]
+                attr(sub_table, "full_row_totals") <- full_row_totals
+                attr(sub_table, "full_col_totals") <- full_col_totals
+                return(sub_table)
             })
 
             barcode_heatmap <- shiny::reactive({
@@ -2260,8 +2286,10 @@ server_comparison_metadata_table_barplot <- function(id) {
 
                 shiny::isolate({
                     if (htmp_type == "JSI") {
-                        cluster_sizes1 <- rowSums(mtd_cont)
-                        cluster_sizes2 <- colSums(mtd_cont)
+                        cluster_sizes1 <- attr(mtd_cont, "full_row_totals")
+                        cluster_sizes2 <- attr(mtd_cont, "full_col_totals")
+                        if (is.null(cluster_sizes1)) cluster_sizes1 <- rowSums(mtd_cont)
+                        if (is.null(cluster_sizes2)) cluster_sizes2 <- colSums(mtd_cont)
 
                         for (i in seq_along(cluster_sizes1)) {
                             for (j in seq_along(cluster_sizes2)) {
@@ -2304,7 +2332,7 @@ server_comparison_metadata_table_barplot <- function(id) {
             bar_plot <- shiny::reactive({
                 mtd_cont <- metadata_contingency()
 
-                shiny::req(class(mtd_cont) == "matrix")
+                shiny::req(is.matrix(mtd_cont))
                 flip_axis <- input$flip_axis
                 info_type <- input$barplot_value
                 text_size <- input$text_size
@@ -2353,7 +2381,7 @@ server_comparison_metadata_table_barplot <- function(id) {
                             legend.text = ggplot2::element_text(size = legend_text_size),
                             legend.title = ggplot2::element_text(size = legend_text_size)
                         ) +
-                        ggplot2::xlab(input$jsi_k_2) +
+                        ggplot2::xlab(input$jsi_k_1) +
                         ggplot2::ylab(paste("Cell", info_type))
 
                     if (flip_axis) {
@@ -2373,7 +2401,7 @@ server_comparison_metadata_table_barplot <- function(id) {
                         barcode_heatmap()
                     }
                 },
-                height = plt_height()
+                height = function() plt_height()
             )
 
             output$barplot <- shiny::renderPlot(
@@ -2385,7 +2413,7 @@ server_comparison_metadata_table_barplot <- function(id) {
                         bar_plot()
                     }
                 },
-                height = plt_height()
+                height = function() plt_height()
             )
 
             heatmap_filetype <- shiny::reactive({
@@ -2408,7 +2436,7 @@ server_comparison_metadata_table_barplot <- function(id) {
                 },
                 content = function(file) {
                     gplot_obj <- barcode_heatmap()
-                    if (input$raster_heatmap == "Yes") {
+                    if (identical(input$raster_heatmap, "Yes")) {
                         gplot_obj <- ggrastr::rasterise(gplot_obj, dpi = 900)
                     }
 
@@ -2560,8 +2588,8 @@ server_comparison_violin_gene <- function(id) {
 
                 df <- data.frame(
                     gene_expr = distr_val(),
-                    metadata_split = metadata_split_info()$color_info,
-                    metadata_group = metadata_group_info()$color_info
+                    metadata_split = as.factor(metadata_split_info()$color_info),
+                    metadata_group = as.factor(metadata_group_info()$color_info)
                 )
                 df$metadata_group <- droplevels(df$metadata_group)
                 df$metadata_split <- droplevels(df$metadata_split)
@@ -2586,7 +2614,7 @@ server_comparison_violin_gene <- function(id) {
                             "Gene Expression"
                         )
                     ), ifelse(input$log_scale, " (log10 scale)", ""))) +
-                    ggplot2::xlab(input$metadata)
+                    ggplot2::xlab(input$metadata_split)
                 
                 if (input$log_scale) {
                     gplot_object <- gplot_object + ggplot2::scale_y_log10()
@@ -2599,11 +2627,28 @@ server_comparison_violin_gene <- function(id) {
                     if ("Boxplot" %in% graph_types) {
                         quantiles_draw <- NULL
                     }
-                    gplot_object <- gplot_object + ggplot2::geom_violin(
-                        width = input$boxplot_width,
-                        position = ggplot2::position_dodge(width = boxplot_dodge),
-                        draw_quantiles = quantiles_draw
-                    )
+                    violin_layer <- if (utils::packageVersion("ggplot2") >= "4.0.0") {
+                        if (is.null(quantiles_draw)) {
+                            ggplot2::geom_violin(
+                                width = input$boxplot_width,
+                                position = ggplot2::position_dodge(width = boxplot_dodge)
+                            )
+                        } else {
+                            ggplot2::geom_violin(
+                                width = input$boxplot_width,
+                                position = ggplot2::position_dodge(width = boxplot_dodge),
+                                quantiles = quantiles_draw,
+                                quantile.linetype = "solid"
+                            )
+                        }
+                    } else {
+                        ggplot2::geom_violin(
+                            width = input$boxplot_width,
+                            position = ggplot2::position_dodge(width = boxplot_dodge),
+                            draw_quantiles = quantiles_draw
+                        )
+                    }
+                    gplot_object <- gplot_object + violin_layer
                 }
 
                 if ("Boxplot" %in% graph_types) {
@@ -2642,7 +2687,7 @@ server_comparison_violin_gene <- function(id) {
                     ggplot2::ggsave(
                         filename = file,
                         plot = temp_object + ggplot2::ggtitle(
-                            glue::glue("Distribution of {input$gene_expr} - Split by {input$metadata}")
+                            glue::glue("Distribution of {input$gene_expr} - Split by {input$metadata_split}")
                         ),
                         height = input$height_violin,
                         width = input$width_violin
@@ -2710,25 +2755,32 @@ server_comparison_violin_gene <- function(id) {
                         stats_df,
                         sapply(seq_along(split_vals), function(x) { sum(split_vals[[x]] > 0)}),
                         sapply(seq_along(split_vals), function(x) { sum(split_vals[[x]] > stats_df[1, x])}),
-                        sapply(seq_along(split_vals), function(x) { sum(split_vals[[x]] < stats_df[5, x])})
+                        sapply(seq_along(split_vals), function(x) { sum(split_vals[[x]] < stats_df[6, x])})
                     )
 
                     colnames(stats_df) <- names(split_vals)
                     rownames(stats_df) <- c("Min", "Q1", "Median", "Mean", "Q3", "Max", "# cells", "# cells above 0", "# cells above min", "# cells under max")
 
-                    breaks_df <- sapply(split_vals, function(x) {
-                        table(cut(x, breaks = break_points))
-                    })
-
-                    final_df <- rbind(stats_df, breaks_df)
+                    if (distance_breaks > 0) {
+                        breaks_df <- sapply(split_vals, function(x) {
+                            table(cut(x, breaks = break_points, include.lowest = TRUE))
+                        })
+                        if (is.null(dim(breaks_df))) {
+                            breaks_df <- matrix(breaks_df, ncol = length(split_vals), dimnames = list(names(breaks_df), names(split_vals)))
+                        }
+                        final_df <- rbind(stats_df, breaks_df)
+                    } else {
+                        final_df <- stats_df
+                    }
                     if (show_percentage == "Percentage (relative to the group)") {
-                        for (i in seq(from = 6, to = nrow(final_df))) {
-                            final_df[i, ] <- final_df[i, ] / sum(final_df[i, ]) * 100
+                        for (i in seq(from = 7, to = nrow(final_df))) {
+                            row_total <- sum(final_df[i, ])
+                            final_df[i, ] <- if (row_total > 0) final_df[i, ] / row_total * 100 else 0
                             rownames(final_df)[i] <- paste0(rownames(final_df)[i], " (%)")
                         }
                     } else if (show_percentage != "Count") {
-                        for (i in seq(from = 7, to = nrow(final_df))) {
-                            final_df[i, ] <- final_df[i, ] / final_df[6, ] * 100
+                        for (i in seq(from = 8, to = nrow(final_df))) {
+                            final_df[i, ] <- final_df[i, ] / final_df[7, ] * 100
                             rownames(final_df)[i] <- paste0(rownames(final_df)[i], " (%)")
                         }
                     }
@@ -2805,7 +2857,7 @@ server_comparison_gene_heatmap <- function(id) {
                     if (!(input$metadata %in% colnames(pkg_env$metadata_temp()))) {
                         return(NULL)
                     }
-                    mtd_val <- pkg_env$metadata_temp()[[input$metadata]][mtd_mask]
+                    mtd_val <- as.factor(pkg_env$metadata_temp()[[input$metadata]][mtd_mask])
                     unique_vals <- levels(droplevels(mtd_val))
 
                     htmp_matrix <- matrix(0, nrow = length(input$gene_expr), ncol = length(unique_vals))
@@ -2817,14 +2869,15 @@ server_comparison_gene_heatmap <- function(id) {
 
                     if ("genes" %in% names(pkg_env)) {
                         index_gene <- pkg_env$genes[input$gene_expr]
+                        unique_idx <- sort(unique(index_gene))
+                        expr_sub <- rhdf5::h5read("expression.h5", "expression_matrix", index = list(unique_idx, NULL))
+                        expr_sub <- expr_sub[match(index_gene, unique_idx), mtd_mask, drop = FALSE]
 
-                        for (i in seq_along(input$gene_expr)) {
-                            expr_profile <- rhdf5::h5read("expression.h5", "expression_matrix", index = list(index_gene[i], NULL))[mtd_mask]
-                            for (j in seq_along(unique_vals)) {
-                                filtered_expr <- expr_profile[mtd_val == unique_vals[j]]
-                                htmp_matrix[i, j] <- mean(filtered_expr, na.rm = TRUE)
-                                perc_expressed[i, j] <- sum(filtered_expr > 0) / length(filtered_expr)
-                            }
+                        for (j in seq_along(unique_vals)) {
+                            grp_cols <- mtd_val == unique_vals[j]
+                            grp_mat <- expr_sub[, grp_cols, drop = FALSE]
+                            htmp_matrix[, j] <- rowMeans(grp_mat, na.rm = TRUE)
+                            perc_expressed[, j] <- rowSums(grp_mat > 0) / ncol(grp_mat)
                         }
                     } else { # for backward-compatibility purposes
                         index_interest <- pkg_env$genes_of_interest[input$gene_expr]
@@ -2845,7 +2898,7 @@ server_comparison_gene_heatmap <- function(id) {
                             for (j in seq_along(unique_vals)) {
                                 filtered_expr <- expr_profile[mtd_val == unique_vals[j]]
                                 htmp_matrix[i + offset, j] <- mean(filtered_expr, na.rm = TRUE)
-                                perc_expressed[i, j] <- sum(filtered_expr > 0) / length(filtered_expr)
+                                perc_expressed[i + offset, j] <- sum(filtered_expr > 0) / length(filtered_expr)
                             }
                         }
                     }
@@ -2854,18 +2907,19 @@ server_comparison_gene_heatmap <- function(id) {
 
                     if (input$scale && ncol(htmp_matrix) > 1) {
                         htmp_matrix <- t(scale(t(htmp_matrix)))
+                        htmp_matrix[!is.finite(htmp_matrix)] <- 0
                         original_htmp_matrix <- htmp_matrix
                         htmp_matrix[htmp_matrix > input$clipping_value] <- input$clipping_value
                         htmp_matrix[htmp_matrix < -input$clipping_value] <- -input$clipping_value
 
-                        colour_scheme <- grDevices::colorRampPalette(c("blue", "white", "red"))(nelems*2)
+                        colour_scheme <- grDevices::colorRampPalette(c("blue", "white", "red"))(nelems * 2)
                     } else {
                         original_htmp_matrix <- htmp_matrix
                         htmp_matrix[htmp_matrix > input$clipping_value] <- input$clipping_value
-                        colour_scheme <- grDevices::colorRampPalette(c("grey85", "#004c00"))(nelems*2)
+                        colour_scheme <- grDevices::colorRampPalette(c("grey85", "#004c00"))(nelems * 2)
                     }
 
-                    if (min(htmp_matrix) == max(htmp_matrix)) {
+                    if (isTRUE(min(htmp_matrix, na.rm = TRUE) == max(htmp_matrix, na.rm = TRUE))) {
                         colour_scheme <- "grey85"
                     }
 
@@ -2973,7 +3027,7 @@ server_comparison_gene_heatmap <- function(id) {
                                 return()
                             }
 
-                            grDevices::pdf(file, width = input$width_heatmap, height = input$height_heatmap)
+                            filetypes[[input$filetype_heatmap]](file, width = input$width_heatmap, height = input$height_heatmap)
                             ComplexHeatmap::draw(heatmap_plot(), heatmap_legend_side = "bottom")
                             grDevices::dev.off()
                         }
@@ -3008,12 +3062,13 @@ server_comparison_enrichment <- function(id, marker_genes) {
             gprof_result <- shiny::reactive({
                 chosen_markers <- marker_genes()
                 n_top_markers <- input$top_n_markers
-                shiny::req(chosen_markers, n_top_markers > 1 || n_top_markers == -1)
-                shinyjs::disable("enrichment_button")
+                shiny::req(chosen_markers, n_top_markers >= 1 || n_top_markers == -1)
                 selected_group <- stringr::str_replace(input$group, " ", "_")
 
                 chosen_markers <- chosen_markers[[selected_group]]
                 shiny::req(chosen_markers, length(chosen_markers) > 0)
+                shinyjs::disable("enrichment_button")
+                on.exit(shinyjs::enable("enrichment_button"), add = TRUE)
 
                 n_top_markers <- min(n_top_markers, length(chosen_markers))
                 if (n_top_markers == -1) {
@@ -3041,7 +3096,6 @@ server_comparison_enrichment <- function(id, marker_genes) {
                     gprf_res$result$parents <- sapply(gprf_res$result$parents, toString)
                 }
 
-                shinyjs::enable("enrichment_button")
                 shinyjs::show("download_gost")
 
                 gprf_res
@@ -3096,6 +3150,8 @@ server_comparisons <- function(id, chosen_config, chosen_method) {
         id,
         function(input, output, session) {
             shinyjs::hide("enrichment-enrichment_id")
+            k_values <- NULL
+            stable_config <- NULL
             if (pkg_env$full_version) {
                 isolated_chosen_config <- shiny::isolate(chosen_config())
                 ftype <- isolated_chosen_config$chosen_feature_type
@@ -3143,17 +3199,24 @@ server_comparisons <- function(id, chosen_config, chosen_method) {
                 current_mtd <- pkg_env$metadata_temp()
                 current_mtd_unique <- pkg_env$metadata_unique_temp()
 
+                default_mtd_choice <- if (pkg_env$full_version) {
+                    paste0("stable_", k_values[1], "_clusters")
+                } else {
+                    colnames(current_mtd)[1]
+                }
+                default_discrete_choice <- if (pkg_env$full_version) {
+                    paste0("stable_", k_values[1], "_clusters")
+                } else {
+                    names(current_mtd_unique)[1]
+                }
+
                 for (panels in c("left", "right")) {
                     shiny::updateSelectizeInput(
                         session,
                         inputId = glue::glue("metadata_panel_{panels}-metadata"),
                         server = FALSE,
                         choices = colnames(current_mtd),
-                        selected = ifelse(
-                            pkg_env$full_version,
-                            paste0("stable_", k_values[1], "_clusters"),
-                            colnames(current_mtd)[1]
-                        )
+                        selected = default_mtd_choice
                     )
 
                     shiny::updateSelectizeInput(
@@ -3161,11 +3224,7 @@ server_comparisons <- function(id, chosen_config, chosen_method) {
                         inputId = glue::glue("gene_panel_{panels}-metadata_subset"),
                         server = FALSE,
                         choices = names(current_mtd_unique),
-                        selected = ifelse(
-                            pkg_env$full_version,
-                            paste0("stable_", k_values[1], "_clusters"),
-                            colnames(current_mtd)[1]
-                        )
+                        selected = default_discrete_choice
                     )
 
                     shiny::updateSelectizeInput(
@@ -3173,11 +3232,7 @@ server_comparisons <- function(id, chosen_config, chosen_method) {
                         inputId = glue::glue("metadata_panel_{panels}-metadata_subset"),
                         server = FALSE,
                         choices = names(current_mtd_unique),
-                        selected = ifelse(
-                            pkg_env$full_version,
-                            paste0("stable_", k_values[1], "_clusters"),
-                            colnames(current_mtd)[1]
-                        )
+                        selected = default_discrete_choice
                     )
                 }
 
@@ -3186,11 +3241,7 @@ server_comparisons <- function(id, chosen_config, chosen_method) {
                     inputId = glue::glue("violin_gene-metadata_split"),
                     server = FALSE,
                     choices = names(current_mtd_unique),
-                    selected = ifelse(
-                        pkg_env$full_version,
-                        paste0("stable_", k_values[1], "_clusters"),
-                        colnames(current_mtd)[1]
-                    )
+                    selected = default_discrete_choice
                 )
 
                 shiny::updateSelectizeInput(
@@ -3214,11 +3265,7 @@ server_comparisons <- function(id, chosen_config, chosen_method) {
                     inputId = glue::glue("gene_heatmap-metadata"),
                     server = FALSE,
                     choices = names(current_mtd_unique),
-                    selected = ifelse(
-                        pkg_env$full_version,
-                        paste0("stable_", k_values[1], "_clusters"),
-                        colnames(current_mtd)[1]
-                    )
+                    selected = default_discrete_choice
                 )
 
                 shiny::updateSelectizeInput(
@@ -3257,6 +3304,7 @@ server_comparisons <- function(id, chosen_config, chosen_method) {
             server_comparison_enrichment("enrichment", marker_genes)
 
             shiny::observe({
+                shiny::req(pkg_env$full_version, !is.null(stable_config))
                 shiny::showModal(
                     stable_config_info(stable_config),
                     session = session

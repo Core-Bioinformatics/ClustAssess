@@ -92,7 +92,7 @@ ui_landing_page <- function(id) {
               https://www.corebioinf.stemcells.cam.ac.uk
           </a>
           <br>
-                 ClustAssess: <a hrer='https://www.corebioinf.stemcells.cam.ac.uk/pipelines-tools/tools/clustering-evaluation-clustassess'> https://www.corebioinf.stemcells.cam.ac.uk/pipelines-tools/tools/clustering-evaluation-clustassess </a>"
+                 ClustAssess: <a href='https://www.corebioinf.stemcells.cam.ac.uk/pipelines-tools/tools/clustering-evaluation-clustassess'> https://www.corebioinf.stemcells.cam.ac.uk/pipelines-tools/tools/clustering-evaluation-clustassess </a>"
                 )
             ))
         ),
@@ -168,10 +168,15 @@ server_landing_page <- function(id, height_ratio, dimension, parent_session, org
             }
 
             shiny::observe({
-                gene_dict <- as.list(names(genes))
-                names(gene_dict) <- sapply(gene_dict, function(x) gene_name_transformation(x))
+                gene_names <- if ("genes" %in% names(pkg_env)) {
+                    names(pkg_env$genes)
+                } else {
+                    c(names(pkg_env$genes_of_interest), names(pkg_env$genes_others))
+                }
+                gene_dict <- as.list(gene_names)
+                names(gene_dict) <- gene_name_transformation(gene_names)
                 session$sendCustomMessage("genes", gene_dict)
-            })            
+            })
 
             rm(genes)
             rm(index)
@@ -226,8 +231,8 @@ server_landing_page <- function(id, height_ratio, dimension, parent_session, org
             }
 
             if (!pkg_env$full_version && length(intersect(c("UMAP_1", "UMAP_2"), colnames(mtd$metadata))) == 2) {
-                umap_df <- mtd$metadata[, c("UMAP_1", "UMAP_2")]
-                mtd$metadata <- mtd$metadata[, setdiff(colnames(mtd$metadata), c("UMAP_1", "UMAP_2"))]
+                umap_df <- mtd$metadata[, c("UMAP_1", "UMAP_2"), drop = FALSE]
+                mtd$metadata <- mtd$metadata[, setdiff(colnames(mtd$metadata), c("UMAP_1", "UMAP_2")), drop = FALSE]
                 stab_obj <- list(umap = umap_df)
                 add_env_variable("stab_obj", stab_obj)
             }
@@ -255,7 +260,9 @@ server_landing_page <- function(id, height_ratio, dimension, parent_session, org
 
 
                 shiny::showTab("tabset_id", ifelse(pkg_env$full_version, "Dimensionality Reduction", "Comparison"), select = FALSE, session = parent_session)
-                shiny::showTab("tabset_id", "Sandbox", select = FALSE, session = parent_session)
+                if (pkg_env$full_version) {
+                    shiny::showTab("tabset_id", "Sandbox", select = FALSE, session = parent_session)
+                }
             }) %>% shiny::bindEvent(pkg_env$dimension(), once = TRUE)
 
             update_gears_width()

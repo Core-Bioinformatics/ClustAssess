@@ -622,7 +622,7 @@ server_graph_clustering_overall_boxplot <- function(id) {
                         x_column = "cl_method",
                         plt_height = input$height_boxplot_overall_resolution * ppi,
                         plt_width = input$width_boxplot_overall_resolution * ppi,
-                        plot_title = "Stability by k",
+                        plot_title = "Stability by resolution",
                         axis_size = axis_size,
                         title_size = title_size,
                         boxplot_width = boxplot_width
@@ -833,7 +833,7 @@ server_graph_clustering_per_value_umap <- function(id) {
 
                             only_legend_plot(
                                 unique_values = unique_values,
-                                color_values = pkg_env$discrete_colors[[as.character(length(unique_values))]][unique_values],
+                                color_values = pkg_env$discrete_colors[[as.character(input$select_k)]][as.integer(unique_values)],
                                 color_info = NULL,
                                 plt_width = plt_height(),
                                 text_size = input$clustering_umap_legend_size
@@ -1541,9 +1541,14 @@ shiny_plot_k_res <- function(summary_df,
     cl_method[!mask] <- ceiling(cl_method[!mask])
     max_distance <- ifelse(n_methods > 1, 0.9 / (n_methods - n_methods %% 2), 0)
 
-    color_values <- paletteer::paletteer_c("viridis::viridis", min(50, nrow(summary_df)))
-    color_info <- cut(summary_df$ecc, breaks = min(50, nrow(summary_df)))
-    color_info <- color_values[color_info]
+    n_bins <- min(50L, nrow(summary_df))
+    if (n_bins <= 1L || min(summary_df$ecc) == max(summary_df$ecc)) {
+        color_values <- paletteer::paletteer_c("viridis::viridis", 50)
+        color_info <- rep(color_values[25], nrow(summary_df))
+    } else {
+        color_values <- paletteer::paletteer_c("viridis::viridis", n_bins)
+        color_info <- color_values[cut(summary_df$ecc, breaks = n_bins, include.lowest = TRUE)]
+    }
 
     x_axis <- summary_df$res
     unique_x_axis <- unique(x_axis)

@@ -149,10 +149,10 @@ ui_dimensionality_distribution_plots <- function(id, draw_line) {
                 create = I("
                     function(input, callback) {
                         var transformedInput = input.toUpperCase();
-                        var transformedInput = transformedInput.replace('-', '');
-                        var transformedInput = transformedInput.replace('_', '');
-                        var transformedInput = transformedInput.replace(' ', '');
-                        var transformedInput = transformedInput.replace('\\.', '');
+                        transformedInput = transformedInput.replace(/-/g, '');
+                        transformedInput = transformedInput.replace(/_/g, '');
+                        transformedInput = transformedInput.replace(/ /g, '');
+                        transformedInput = transformedInput.replace(/\\./g, '');
 
                         if (!(transformedInput in globalGenes)) {
                             var selectizeInstance = this;
@@ -316,7 +316,7 @@ server_dimensionality_stability <- function(id) {
             legend_height <- shiny::reactive({
                 grDevices::pdf(file = NULL, width = plt_height(), height = plt_height())
                 graphics::par(mai = c(0.1, 0, 0.1, 0))
-                text_height <- graphics::strheight("TE\nXT\n", units = "inches", cex = input$by_step_res_text_size)
+                text_height <- graphics::strheight("TE\nXT\n", units = "inches", cex = input$ecc_res_umap_legend_size)
                 grDevices::dev.off()
                 return((0.2 + text_height) * ppi)
             })
@@ -433,7 +433,11 @@ server_dimensionality_stability <- function(id) {
 
             output$boxplot_incr <- shiny::renderPlot(
                 {
-                    shiny::req(input$by_step_resolution != "", input$by_step_resolution != "0")
+                    shiny::req(
+                        input$incremental_resolution != "",
+                        input$incremental_resolution != "0",
+                        any(lengths(pkg_env$feature_ordering$original_incremental) > 0L)
+                    )
 
                     shiny_plot_feature_stability_incremental(
                         resval = input$incremental_resolution,
@@ -472,6 +476,7 @@ server_dimensionality_stability <- function(id) {
 
             output$overall_boxplot_incremental <- shiny::renderPlot(
                 {
+                    shiny::req(any(lengths(pkg_env$feature_ordering$original_incremental) > 0L))
                     shiny_plot_feature_stability_incremental(
                         resval = "overall",
                         plt_height = floor(min(pkg_env$height_ratio * pkg_env$dimension()[2], pkg_env$dimension()[1] / 2)),
@@ -516,7 +521,11 @@ server_dimensionality_stability <- function(id) {
                     paste0(input$filename_incremental_resolution, ".", tolower(input$filetype_incremental_resolution))
                 },
                 content = function(file) {
-                    shiny::req(input$by_step_resolution != "", input$by_step_resolution != "0")
+                    shiny::req(
+                        input$incremental_resolution != "",
+                        input$incremental_resolution != "0",
+                        any(lengths(pkg_env$feature_ordering$original_incremental) > 0L)
+                    )
                     filetypes[[input$filetype_incremental_resolution]](file, width = input$width_incremental_resolution, height = input$height_incremental_resolution)
 
                     shiny_plot_feature_stability_incremental(
@@ -1222,8 +1231,36 @@ shiny_plot_feature_stability_incremental <- function(resval,
     # convert pixels to inches
     plt_height <- plt_height / 96
     plt_width <- plt_width / 96
-    # calculate space needed for the legend
-    fgroups <- names(feature_ordering$original_incremental)
+    # calculate space needed for the legend — keep only feature groups with transitions
+    all_fgroups <- names(feature_ordering$original_incremental)
+    has_transitions <- lengths(feature_ordering$original_incremental) > 0L
+    if (!any(has_transitions)) {
+        graphics::plot.new()
+        graphics::text(0.5, 0.5, "Incremental stability requires at least two feature steps.")
+        return(invisible(NULL))
+    }
+    fgroups <- all_fgroups[has_transitions]
+    orig_incr <- feature_ordering$original_incremental[has_transitions]
+
+    h5_dataset <- ifelse(
+        resval == "overall",
+        "feature_stability/overall/incremental",
+        paste0("feature_stability/incremental/", resval)
+    )
+    h5_names <- rhdf5::h5ls("stability.h5")
+    h5_paths <- paste0(sub("/$", "", h5_names$group), "/", h5_names$name)
+    if (!(paste0("/", h5_dataset) %in% h5_paths)) {
+        graphics::plot.new()
+        graphics::text(0.5, 0.5, "Incremental stability data is not available for this configuration.")
+        return(invisible(NULL))
+    }
+    incr_data <- rhdf5::h5read("stability.h5", h5_dataset)
+    if (is.null(incr_data) || nrow(incr_data) == 0L) {
+        graphics::plot.new()
+        graphics::text(0.5, 0.5, "Incremental stability data is empty.")
+        return(invisible(NULL))
+    }
+
     legend_columns <- function(size) {
         predicted_width <- graphics::strwidth(fgroups, units = "inches", cex = size)
         plt_width %/% (1.2 * max(predicted_width))
@@ -1254,19 +1291,24 @@ shiny_plot_feature_stability_incremental <- function(resval,
     graphics::par(mai = current_margins)
 
     n_groups <- length(fgroups)
-    col <- pkg_env$discrete_colors[[as.character(n_groups)]]
-    n_fsizes <- max(sapply(feature_ordering$original_incremental, function(x) {
-        length(x)
-    }))
+    col <- pkg_env$discrete_colors[[as.character(length(all_fgroups))]][has_transitions]
+    if (is.null(col) || anyNA(col)) {
+        col <- pkg_env$discrete_colors[[as.character(n_groups)]]
+    }
+    n_fsizes <- max(lengths(orig_incr))
 
-    at_values <- c()
+    if (!all(has_transitions)) {
+        incr_data$ftype <- factor(as.character(incr_data$ftype), levels = fgroups)
+    }
+
+    at_values <- numeric(0)
     name_values <- rep("", n_fsizes * n_groups)
-    abline_coords <- rep(0, n_groups - 1)
+    abline_coords <- numeric(max(0L, n_fsizes - 1L))
 
     for (i in seq_len(n_fsizes)) {
         for (j in seq_along(fgroups)) {
-            if (length(feature_ordering$original_incremental[[j]]) >= i) {
-                name_values[(i - 1) * n_groups + j] <- feature_ordering$original_incremental[[j]][i]
+            if (length(orig_incr[[j]]) >= i) {
+                name_values[(i - 1) * n_groups + j] <- orig_incr[[j]][i]
             }
         }
         at_values <- c(at_values, seq_len(n_groups) * space_intra_groups + (n_groups * space_intra_groups + space_inter_groups) * (i - 1))
@@ -1280,10 +1322,7 @@ shiny_plot_feature_stability_incremental <- function(resval,
 
     boundaries <- graphics::boxplot(
         formula = ecc ~ ftype + fsize,
-        data = rhdf5::h5read("stability.h5", ifelse(resval == "overall",
-            "feature_stability/overall/incremental",
-            paste0("feature_stability/incremental/", resval)
-        )),
+        data = incr_data,
         col = col,
         at = at_values,
         xaxt = "n",

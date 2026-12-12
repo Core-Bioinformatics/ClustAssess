@@ -7,7 +7,14 @@ calculate_dist <- function(x, dist_method, p = 2) {
     )) {
         d <- stats::dist(x, method = dist_method, p = p)
     } else if (dist_method == "pearson") {
-        d <- 1 - stats::cor(x, method = "pearson")
+        if (ncol(x) < 2L) {
+            stop("Pearson distance requires at least 2 features per subsample.")
+        }
+        row_sds <- apply(x, 1, stats::sd)
+        if (any(!is.finite(row_sds) | row_sds == 0)) {
+            stop("Pearson distance cannot be computed for constant or non-finite sample profiles.")
+        }
+        d <- stats::as.dist(1 - stats::cor(t(x), method = "pearson"))
     } else {
         stop("Distance measure not recognized. Please choose one of euclidean,
          maximum, canberra, binary, minkowski and pearson")
@@ -64,14 +71,30 @@ consensus_cluster <- function(x, k_min = 3, k_max = 100, n_reps = 100, p_sample 
                               dist_method = "euclidean", linkage = "complete",
                               lower_lim = 0.1, upper_lim = 0.9,
                               verbose = TRUE) {
+    if (!is.numeric(n_reps) || length(n_reps) != 1L || is.na(n_reps) || n_reps < 1) {
+        stop("n_reps must be a positive integer.")
+    }
+    n_reps <- as.integer(n_reps)
+    if (any(!is.finite(as.matrix(x)))) {
+        stop("x must contain only finite values.")
+    }
     n.samples <- floor(p_sample * nrow(x))
     n.features <- floor(p_feature * ncol(x))
+    if (n.samples < 2L) {
+        stop("p_sample * nrow(x) must select at least 2 samples.")
+    }
+    if (n.features < 1L) {
+        stop("p_feature * ncol(x) must select at least 1 feature.")
+    }
     # threshold for k_max so we don't accidentally look for too many clusters
     if (k_max > n.samples) {
         k_max <- n.samples
     }
+    if (k_min < 1L || k_min > k_max) {
+        stop("k_min must be at least 1 and no greater than the effective k_max.")
+    }
 
-    indicator <- matrix(0, nrow = nrow(x), ncol = nrow(x))
+    indicator <- matrix(0L, nrow = nrow(x), ncol = nrow(x))
 
     # initialize connectivity matrices
     connectivity <- list()
@@ -100,17 +123,20 @@ consensus_cluster <- function(x, k_min = 3, k_max = 100, n_reps = 100, p_sample 
 
         sample.indices <- sample(x = nrow(x), size = n.samples, replace = FALSE)
         indicator[sample.indices, sample.indices] <-
-            indicator[sample.indices, sample.indices] + 1
+            indicator[sample.indices, sample.indices] + 1L
 
         feature.indices <- sample(x = ncol(x), size = n.features, replace = FALSE)
         d <- calculate_dist(
-            x[sample.indices, feature.indices], dist_method,
+            x[sample.indices, feature.indices, drop = FALSE], dist_method,
             p_minkowski
         )
         tree <- fastcluster::hclust(d, method = linkage)
+        k_seq <- k_min:k_max
+        cuts <- stats::cutree(tree, k = k_seq)
 
-        for (k in k_min:k_max) {
-            res <- stats::cutree(tree, k = k)
+        for (k_idx in seq_along(k_seq)) {
+            k <- k_seq[k_idx]
+            res <- if (is.matrix(cuts)) cuts[, k_idx] else cuts
 
             connectivity[[k]] <- update_connectivity_cpp(
                 connectivity[[k]],
@@ -122,7 +148,7 @@ consensus_cluster <- function(x, k_min = 3, k_max = 100, n_reps = 100, p_sample 
                 indicator, connectivity[[k]], lower_lim,
                 upper_lim
             )
-            pac.matrix[(k - k_min + 1), i] <- pac.value
+            pac.matrix[k_idx, i] <- pac.value
         }
     }
 
@@ -197,20 +223,21 @@ pac_landscape <- function(pac_res, n_shade = max(pac_res$iteration) / 5) {
     if (n_shade > max(pac_res$iteration)) {
         n_shade <- max(pac_res$iteration)
     }
+    n_shade <- max(1L, as.integer(floor(n_shade)))
 
     # create data frame with shaded regions
     pac.df <- pac_res %>%
         dplyr::group_by(.data$n.clusters) %>%
-        dplyr::top_n(n_shade, wt = .data$iteration) %>%
+        dplyr::slice_max(n = n_shade, order_by = .data$iteration) %>%
         dplyr::mutate(pmin = min(.data$pac), pmax = max(.data$pac)) %>%
-        dplyr::top_n(1, wt = .data$iteration)
+        dplyr::slice_max(n = 1, order_by = .data$iteration)
 
     ggplot2::ggplot(
         data = pac.df,
         ggplot2::aes(x = .data$n.clusters, y = .data$pac)
     ) +
         ggplot2::geom_line(color = "blue") +
-        ggplot2::geom_ribbon(ggplot2::aes(ymin = pmin, ymax = pmax), alpha = 0.2) +
+        ggplot2::geom_ribbon(ggplot2::aes(ymin = .data$pmin, ymax = .data$pmax), alpha = 0.2) +
         ggplot2::scale_color_gradient() +
         ggplot2::labs(title = "Final PAC values")
 }

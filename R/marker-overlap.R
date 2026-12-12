@@ -1,7 +1,7 @@
 # JSI calculation
 # we define JSI of 2 empty sets as 0
-jaccard_index <- function(a,
-                          b) {
+marker_jaccard_index <- function(a,
+                                 b) {
     if ((length(a) == 0) & (length(b) == 0)) {
         return(0)
     } else {
@@ -85,6 +85,9 @@ marker_overlap <- function(markers1,
                            overlap_type = "jsi",
                            rank_by = "-p_val",
                            use_sign = TRUE) {
+    if (length(clustering1) != length(clustering2)) {
+        stop("clustering1 and clustering2 must have the same length.")
+    }
     overlap.vals <- rep(0, length(clustering1))
     names(overlap.vals) <- names(clustering1)
 
@@ -99,52 +102,45 @@ marker_overlap <- function(markers1,
     # if use_sign is TRUE, we append the sign to the gene name, so it will be used
     # during overlap calculations
     if (use_sign) {
-        append_sign <- function(x) if (x > 0) "+" else if (x < 0) "-" else "0"
+        append_sign <- function(x) ifelse(x > 0, "+", ifelse(x < 0, "-", "0"))
         if ("avg_logFC" %in% intersect(
             colnames(markers1),
             colnames(markers2)
         )) {
-            markers1$gene <- paste0(
-                markers1$gene,
-                sapply(markers1$avg_logFC, append_sign)
-            )
-            markers2$gene <- paste0(
-                markers2$gene,
-                sapply(markers2$avg_logFC, append_sign)
-            )
+            markers1$gene <- paste0(markers1$gene, append_sign(markers1$avg_logFC))
+            markers2$gene <- paste0(markers2$gene, append_sign(markers2$avg_logFC))
         } else if ("avg_log2FC" %in% intersect(
             colnames(markers1),
             colnames(markers2)
         )) {
-            markers1$gene <- paste0(
-                markers1$gene,
-                sapply(markers1$avg_log2FC, append_sign)
-            )
-            markers2$gene <- paste0(
-                markers2$gene,
-                sapply(markers2$avg_log2FC, append_sign)
-            )
+            markers1$gene <- paste0(markers1$gene, append_sign(markers1$avg_log2FC))
+            markers2$gene <- paste0(markers2$gene, append_sign(markers2$avg_log2FC))
         } else {
             stop("If use_sign is TRUE, the marker tables must contain a column with
            name avg_logFC or avg_log2FC.")
         }
     }
 
+    # Pre-split genes by cluster once instead of filtering inside the K1 x K2 loop.
+    # Use match() against split names so empty-string cluster IDs ("") are retrieved safely.
+    genes_by_c1 <- split(markers1$gene, as.character(markers1$cluster))
+    genes_by_c2 <- split(markers2$gene, as.character(markers2$cluster))
+    c1_names <- names(genes_by_c1)
+    c2_names <- names(genes_by_c2)
+
     # compare every cluster in clustering1 with every cluster in clustering2
     for (c1 in unique(clustering1)) {
         cells.in.c1 <- (clustering1 == c1)
-        discr1 <- markers1 %>%
-            dplyr::filter(.data$cluster == c1) %>%
-            dplyr::pull(.data$gene)
+        idx1 <- match(as.character(c1), c1_names)
+        discr1 <- if (is.na(idx1)) character(0) else genes_by_c1[[idx1]]
         for (c2 in unique(clustering2)) {
             cells.in.c2 <- (clustering2 == c2)
-            discr2 <- markers2 %>%
-                dplyr::filter(.data$cluster == c2) %>%
-                dplyr::pull(.data$gene)
             cells.in.both <- cells.in.c1 & cells.in.c2
             if (any(cells.in.both)) {
+                idx2 <- match(as.character(c2), c2_names)
+                discr2 <- if (is.na(idx2)) character(0) else genes_by_c2[[idx2]]
                 if (overlap_type == "jsi") {
-                    overlap.vals[cells.in.both] <- jaccard_index(discr1, discr2)
+                    overlap.vals[cells.in.both] <- marker_jaccard_index(discr1, discr2)
                 } else if (overlap_type == "intersect") {
                     overlap.vals[cells.in.both] <- length(intersect(discr1, discr2))
                 }

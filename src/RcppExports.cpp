@@ -157,11 +157,11 @@ BEGIN_RCPP
 END_RCPP
 }
 // highest_prune_param_cpp
-List highest_prune_param_cpp(const Eigen::MappedSparseMatrix<double> nn_matrix, int n_neigh, bool return_matrix, bool use_nn_target_comps);
+List highest_prune_param_cpp(const Eigen::Map<Eigen::SparseMatrix<double> > nn_matrix, int n_neigh, bool return_matrix, bool use_nn_target_comps);
 RcppExport SEXP _ClustAssess_highest_prune_param_cpp(SEXP nn_matrixSEXP, SEXP n_neighSEXP, SEXP return_matrixSEXP, SEXP use_nn_target_compsSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
-    Rcpp::traits::input_parameter< const Eigen::MappedSparseMatrix<double> >::type nn_matrix(nn_matrixSEXP);
+    Rcpp::traits::input_parameter< const Eigen::Map<Eigen::SparseMatrix<double> > >::type nn_matrix(nn_matrixSEXP);
     Rcpp::traits::input_parameter< int >::type n_neigh(n_neighSEXP);
     Rcpp::traits::input_parameter< bool >::type return_matrix(return_matrixSEXP);
     Rcpp::traits::input_parameter< bool >::type use_nn_target_comps(use_nn_target_compsSEXP);

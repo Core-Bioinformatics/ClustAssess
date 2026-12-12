@@ -24,7 +24,7 @@ write_shiny_app(
 \method{write_shiny_app}{Seurat}(
   object,
   metadata = NULL,
-  assay_name,
+  assay_name = NULL,
   clustassess_object = NULL,
   project_folder,
   compression_level = 6,

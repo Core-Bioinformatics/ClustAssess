@@ -31,13 +31,17 @@ dense_rows_above_variance <- function(expression_matrix, chunk_size, threshold) 
         chunk_matrix <- as.matrix(expression_matrix[start_row:end_row, , drop = FALSE])
         gene_vars <- matrixStats::rowVars(chunk_matrix)
         # filter by var threshold
-        mask <- gene_vars > threshold
-        if (sum(mask) == 0) {
+        mask <- !is.na(gene_vars) & (gene_vars > threshold)
+        if (sum(mask) == 0L) {
             return(NULL)
         }
         return(chunk_matrix[mask, , drop = FALSE])
     })
 
+    dense_chunks <- dense_chunks[!vapply(dense_chunks, is.null, logical(1))]
+    if (length(dense_chunks) == 0L) {
+        stop("No genes have variance strictly above gene_variance_threshold.")
+    }
     print("merging chunks")
     do.call(rbind, dense_chunks)
 }
@@ -97,6 +101,21 @@ write_objects <- function(clustassess_object,
             row.names = colnames(expression_matrix)
         )
     } else {
+        if (nrow(metadata) != ncol(expression_matrix)) {
+            stop("The number of rows in metadata must equal ncol(expression_matrix).")
+        }
+        cell_names <- colnames(expression_matrix)
+        if (!is.null(cell_names) && .row_names_info(metadata, 1L) > 0L) {
+            mtd_names <- rownames(metadata)
+            if (anyNA(mtd_names) || anyDuplicated(mtd_names)) {
+                stop("metadata rownames must be unique and non-missing.")
+            }
+            idx <- match(cell_names, mtd_names)
+            if (anyNA(idx)) {
+                stop("metadata rownames do not match expression_matrix cell names.")
+            }
+            metadata <- metadata[idx, , drop = FALSE]
+        }
         metadata$one_level <- factor(rep("one_level", nrow(metadata)))
     }
 
@@ -151,134 +170,142 @@ write_objects <- function(clustassess_object,
 
         clustassess_object$feature_stability$colours <- generate_colours(nftypes, qualpalr_colorspace)
 
+        overall_by_step_list <- list()
+        overall_incremental_list <- list()
+        overall_summary_by_step_list <- list()
+        overall_summary_incremental_list <- list()
+
         for (ftype in names(clustassess_object$feature_stability$by_steps)) {
             feature_ordering$original[[ftype]] <- names(clustassess_object$feature_stability$by_steps[[ftype]])
-            fsize_index <- 1
+            fsize_names <- feature_ordering$original[[ftype]]
             upper_limit <- length(clustassess_object$feature_stability$incremental[[ftype]])
 
-            for (fsize in names(clustassess_object$feature_stability$by_steps[[ftype]])) {
-                resolution_values <- union(resolution_values, names(clustassess_object$feature_stability$by_steps[[ftype]][[fsize]]))
+            ftype_by_step_chunks <- vector("list", length(fsize_names))
+            ftype_summary_by_step_chunks <- vector("list", length(fsize_names))
+            ftype_incremental_chunks <- if (upper_limit > 0L) vector("list", upper_limit) else list()
+            ftype_summary_incremental_chunks <- if (upper_limit > 0L) vector("list", upper_limit) else list()
 
-                summary_values_by_step <- rep(0, length(clustassess_object$feature_stability$by_steps[[ftype]][[fsize_index]]))
+            for (fsize_index in seq_along(fsize_names)) {
+                fsize <- fsize_names[fsize_index]
+                res_names <- names(clustassess_object$feature_stability$by_steps[[ftype]][[fsize]])
+                resolution_values <- union(resolution_values, res_names)
+
+                summary_values_by_step <- numeric(length(res_names))
+                res_by_step_chunks <- vector("list", length(res_names))
                 if (fsize_index <= upper_limit) {
-                    summary_values_incremental <- rep(0, length(clustassess_object$feature_stability$incremental[[ftype]][[fsize_index]]))
+                    summary_values_incremental <- numeric(length(res_names))
+                    res_incremental_chunks <- vector("list", length(res_names))
                 }
 
-                res_index <- 1
-
-                for (resval in names(clustassess_object$feature_stability$by_steps[[ftype]][[fsize]])) {
+                for (res_index in seq_along(res_names)) {
+                    resval <- res_names[res_index]
                     ecc_by_step <- clustassess_object$feature_stability$by_steps[[ftype]][[fsize_index]][[resval]]$ecc
                     summary_values_by_step[res_index] <- summary_function(ecc_by_step)
-                    res_dt_by_step <- data.frame(ecc = ecc_by_step, res = resval) #  mb = mb if you want to also include the mb vector
-                    if (res_index == 1) {
-                        size_dt_by_step <- res_dt_by_step
-                    } else {
-                        size_dt_by_step <- rbind(size_dt_by_step, res_dt_by_step)
-                    }
+                    res_by_step_chunks[[res_index]] <- data.frame(ecc = ecc_by_step, res = resval)
 
                     if (fsize_index <= upper_limit) {
                         ecc_incremental <- clustassess_object$feature_stability$incremental[[ftype]][[fsize_index]][[resval]]
-
                         summary_values_incremental[res_index] <- summary_function(ecc_incremental)
-                        res_dt_incremental <- data.frame(ecc = ecc_incremental, res = resval) #  mb = mb if you want to also include the mb vector
-                        if (res_index == 1) {
-                            size_dt_incremental <- res_dt_incremental
-                        } else {
-                            size_dt_incremental <- rbind(size_dt_incremental, res_dt_incremental)
-                        }
+                        res_incremental_chunks[[res_index]] <- data.frame(ecc = ecc_incremental, res = resval)
                     }
-
-                    res_index <- res_index + 1
                 }
 
+                size_dt_by_step <- do.call(rbind, res_by_step_chunks)
                 size_dt_by_step[, "fsize"] <- fsize_index
-                summary_values_by_step <- data.frame(ecc = summary_values_by_step, fsize = fsize_index)
+                ftype_by_step_chunks[[fsize_index]] <- size_dt_by_step
+                ftype_summary_by_step_chunks[[fsize_index]] <- data.frame(ecc = summary_values_by_step, fsize = fsize_index)
 
-                if (fsize_index == 1) {
-                    ftype_dt_by_step <- size_dt_by_step
-                    ftype_summary_dt_by_step <- summary_values_by_step
-                } else {
-                    ftype_dt_by_step <- rbind(ftype_dt_by_step, size_dt_by_step)
-                    ftype_summary_dt_by_step <- rbind(ftype_summary_dt_by_step, summary_values_by_step)
+                if (fsize_index <= upper_limit) {
+                    size_dt_incremental <- do.call(rbind, res_incremental_chunks)
+                    size_dt_incremental[, "fsize"] <- fsize_index
+                    ftype_incremental_chunks[[fsize_index]] <- size_dt_incremental
+                    ftype_summary_incremental_chunks[[fsize_index]] <- data.frame(ecc = summary_values_incremental, fsize = fsize_index)
                 }
-
-                if (fsize_index > upper_limit) {
-                    next
-                }
-
-                size_dt_incremental[, "fsize"] <- fsize_index
-                summary_values_incremental <- data.frame(ecc = summary_values_incremental, fsize = fsize_index)
-
-                if (fsize_index == 1) {
-                    ftype_dt_incremental <- size_dt_incremental
-                    ftype_summary_dt_incremental <- summary_values_incremental
-                } else {
-                    ftype_dt_incremental <- rbind(ftype_dt_incremental, size_dt_incremental)
-                    ftype_summary_dt_incremental <- rbind(ftype_summary_dt_incremental, summary_values_incremental)
-                }
-
-                fsize_index <- fsize_index + 1
             }
 
+            ftype_dt_by_step <- do.call(rbind, ftype_by_step_chunks)
+            ftype_summary_dt_by_step <- do.call(rbind, ftype_summary_by_step_chunks)
             ftype_dt_by_step[, "ftype"] <- ftype
-            ftype_dt_incremental[, "ftype"] <- ftype
-
             ftype_summary_dt_by_step[, "ftype"] <- ftype
-            ftype_summary_dt_incremental[, "ftype"] <- ftype
-            if (ftype_index == 1) {
-                overall_dtable_by_step <- ftype_dt_by_step
-                overall_dtable_incremental <- ftype_dt_incremental
-                overall_summary_dt_by_step <- ftype_summary_dt_by_step
-                overall_summary_dt_incremental <- ftype_summary_dt_incremental
+
+            if (upper_limit > 0L) {
+                ftype_dt_incremental <- do.call(rbind, ftype_incremental_chunks)
+                ftype_summary_dt_incremental <- do.call(rbind, ftype_summary_incremental_chunks)
+                ftype_dt_incremental[, "ftype"] <- ftype
+                ftype_summary_dt_incremental[, "ftype"] <- ftype
             } else {
-                overall_dtable_by_step <- rbind(overall_dtable_by_step, ftype_dt_by_step)
-                overall_dtable_incremental <- rbind(overall_dtable_incremental, ftype_dt_incremental)
-                overall_summary_dt_by_step <- rbind(overall_summary_dt_by_step, ftype_summary_dt_by_step)
-                overall_summary_dt_incremental <- rbind(overall_summary_dt_incremental, ftype_summary_dt_incremental)
+                ftype_dt_incremental <- data.frame(
+                    ecc = numeric(0),
+                    res = character(0),
+                    fsize = integer(0),
+                    ftype = character(0)
+                )
+                ftype_summary_dt_incremental <- data.frame(
+                    ecc = numeric(0),
+                    fsize = integer(0),
+                    ftype = character(0)
+                )
             }
+
+            overall_by_step_list[[ftype_index]] <- ftype_dt_by_step
+            overall_incremental_list[[ftype_index]] <- ftype_dt_incremental
+            overall_summary_by_step_list[[ftype_index]] <- ftype_summary_dt_by_step
+            overall_summary_incremental_list[[ftype_index]] <- ftype_summary_dt_incremental
 
             ftype_index <- ftype_index + 1
         }
+
+        overall_dtable_by_step <- do.call(rbind, overall_by_step_list)
+        overall_dtable_incremental <- do.call(rbind, overall_incremental_list)
+        overall_summary_dt_by_step <- do.call(rbind, overall_summary_by_step_list)
+        overall_summary_dt_incremental <- do.call(rbind, overall_summary_incremental_list)
 
         feature_ordering$resolution <- stringr::str_sort(resolution_values, numeric = TRUE)
         # split the data tables by resolution
         clustassess_object$feature_stability$by_steps <- lapply(feature_ordering$resolution, function(resval) {
             subdt <- overall_dtable_by_step %>% dplyr::filter(.data$res == resval)
             subdt$fsize <- factor(subdt$fsize)
-            subdt$resval <- NULL
 
             return(subdt)
         })
         names(clustassess_object$feature_stability$by_steps) <- feature_ordering$resolution
 
-        clustassess_object$feature_stability$incremental <- lapply(feature_ordering$resolution, function(resval) {
-            subdt <- overall_dtable_incremental %>%
-                dplyr::filter(.data$res == resval) %>%
-                dplyr::arrange(order(.data$ecc))
-            subdt$fsize <- factor(subdt$fsize)
+        if (nrow(overall_dtable_incremental) > 0L) {
+            clustassess_object$feature_stability$incremental <- lapply(feature_ordering$resolution, function(resval) {
+                subdt <- overall_dtable_incremental %>%
+                    dplyr::filter(.data$res == resval) %>%
+                    dplyr::arrange(.data$ecc)
+                subdt$fsize <- factor(subdt$fsize)
 
-            return(subdt)
-        })
-        names(clustassess_object$feature_stability$incremental) <- feature_ordering$resolution
+                return(subdt)
+            })
+            names(clustassess_object$feature_stability$incremental) <- feature_ordering$resolution
 
-        clustassess_object$feature_stability$overall <- list(
-            by_step = overall_summary_dt_by_step,
-            incremental = overall_summary_dt_incremental
-        )
+            clustassess_object$feature_stability$overall <- list(
+                by_step = overall_summary_dt_by_step,
+                incremental = overall_summary_dt_incremental
+            )
+        } else {
+            clustassess_object$feature_stability$incremental <- list()
+            clustassess_object$feature_stability$overall <- list(
+                by_step = overall_summary_dt_by_step
+            )
+        }
 
         # store the names and ordering of the stable feature sizes
         for (ftype in names(feature_ordering$original)) {
             nsteps <- length(clustassess_object[[ftype]]) - 1
             feature_ordering$stable[[ftype]] <- names(clustassess_object[[ftype]])[seq_len(nsteps)]
 
-            feature_ordering$original_incremental[[ftype]] <- rep(0, length(feature_ordering$original[[ftype]]) - 1)
-
-            for (fsize_index in seq_len(length(feature_ordering$original[[ftype]]) - 1)) {
-                feature_ordering$original_incremental[[ftype]][fsize_index] <- paste(
-                    feature_ordering$original[[ftype]][fsize_index],
-                    feature_ordering$original[[ftype]][fsize_index + 1],
+            n_orig <- length(feature_ordering$original[[ftype]])
+            if (n_orig > 1L) {
+                feature_ordering$original_incremental[[ftype]] <- paste(
+                    feature_ordering$original[[ftype]][seq_len(n_orig - 1L)],
+                    feature_ordering$original[[ftype]][seq.int(2L, n_orig)],
                     sep = "-"
                 )
+            } else {
+                feature_ordering$original_incremental[[ftype]] <- character(0)
             }
         }
 
@@ -299,9 +326,10 @@ write_objects <- function(clustassess_object,
 
                 # remove the list of unecessary partitions
                 cl_methods <- names(clustassess_object[[ftype]][[fsize]]$clustering_stability$split_by_k)
-                first_dt_by_k <- TRUE
-                first_dt_by_res <- TRUE
-                # algorithm_names_mapping
+                by_res_summary_chunks <- list()
+                by_k_summary_chunks <- list()
+                by_res_idx <- 0L
+                by_k_idx <- 0L
 
                 for (cl_method in cl_methods) {
                     cl_method_index <- algorithm_names_mapping[[cl_method]]
@@ -316,7 +344,8 @@ write_objects <- function(clustassess_object,
 
                         # create the summary table for the complex plot
                         for (n_clusters in names(clustassess_object[[ftype]][[fsize]]$clustering_stability$split_by_resolution[[cl_method]][[res]]$clusters)) {
-                            temp_by_res_summary <- data.frame(
+                            by_res_idx <- by_res_idx + 1L
+                            by_res_summary_chunks[[by_res_idx]] <- data.frame(
                                 k = as.integer(n_clusters),
                                 res = as.numeric(res),
                                 cl_method = cl_method,
@@ -331,13 +360,6 @@ write_objects <- function(clustassess_object,
                                 ),
                                 ecc = summary_function(clustassess_object[[ftype]][[fsize]]$clustering_stability$split_by_resolution[[cl_method]][[res]]$clusters[[n_clusters]]$ecc)
                             )
-
-                            if (first_dt_by_res) {
-                                first_dt_by_res <- FALSE
-                                by_res_summary <- temp_by_res_summary
-                            } else {
-                                by_res_summary <- rbind(by_res_summary, temp_by_res_summary)
-                            }
                         }
                     }
 
@@ -353,7 +375,8 @@ write_objects <- function(clustassess_object,
                         ecc_list[[paste(n_clusters_format, cl_method, sep = ";")]] <- ecc[ecc_order]
                         ecc_order_list[[paste(n_clusters_format, cl_method, sep = ";")]] <- Matrix::invPerm(ecc_order)
 
-                        temp_by_k_summary <- data.frame(
+                        by_k_idx <- by_k_idx + 1L
+                        by_k_summary_chunks[[by_k_idx]] <- data.frame(
                             k = as.integer(n_clusters),
                             cl_method = cl_method,
                             n_partitions = length(clustassess_object[[ftype]][[fsize]]$clustering_stability$split_by_k[[cl_method]][[n_clusters]]$partitions),
@@ -368,15 +391,10 @@ write_objects <- function(clustassess_object,
                             first_freq = clustassess_object[[ftype]][[fsize]]$clustering_stability$split_by_k[[cl_method]][[n_clusters]]$partitions[[1]]$freq,
                             ecc = summary_function(ecc)
                         )
-
-                        if (first_dt_by_k) {
-                            first_dt_by_k <- FALSE
-                            by_k_summary <- temp_by_k_summary
-                        } else {
-                            by_k_summary <- rbind(by_k_summary, temp_by_k_summary)
-                        }
                     }
                 }
+                by_res_summary <- do.call(rbind, by_res_summary_chunks)
+                by_k_summary <- do.call(rbind, by_k_summary_chunks)
 
                 clustassess_object[[ftype]][[fsize]]$clustering_stability$split_by_k <- list(
                     mbs = mbs_list,
@@ -455,20 +473,10 @@ write_objects <- function(clustassess_object,
         start_row <- chunk_size * (i - 1) + 1
         end_row <- min(chunk_size * i, nrow(expression_matrix))
         index_list <- seq(from = start_row, to = end_row, by = 1)
-        rank_chunk <- if (length(index_list) == 1L) {
-            matrix(
-                rank(expression_matrix[index_list, ], ties.method = "min"),
-                nrow = 1L
-            )
-        } else {
-            t(apply(
-                expression_matrix[index_list, , drop = FALSE],
-                1,
-                function(x) {
-                    rank(x, ties.method = "min")
-                }
-            ))
-        }
+        rank_chunk <- matrixStats::rowRanks(
+            expression_matrix[index_list, , drop = FALSE],
+            ties.method = "min"
+        )
         rhdf5::h5write(
             rank_chunk,
             expr_file_name,
@@ -497,15 +505,13 @@ write_objects <- function(clustassess_object,
         rhdf5::h5write(unique_colors, stability_file_name, "colors", level = compression_level)
     }
     print(glue::glue("[{Sys.time()}] Done"))
-
-    rhdf5::h5closeAll()
 }
 
 #' @rdname write_shiny_app
 #' @export
 write_shiny_app.Seurat <- function(object,
                                    metadata = NULL,
-                                   assay_name,
+                                   assay_name = NULL,
                                    clustassess_object = NULL,
                                    project_folder,
                                    compression_level = 6,
@@ -699,7 +705,7 @@ write_shiny_app.default <- function(object,
             tags$link(rel = \"stylesheet\", type = \"text/css\", href = \"www/shiny.css\")
         ),
         useShinyjs(),
-        navbarPage(\"", shiny_app_title, "\", windowTitle = \"", shiny_app_title, "\", position = \"fixed-top\", inverse = TRUE),
+        navbarPage(", deparse1(shiny_app_title), ", windowTitle = ", deparse1(shiny_app_title), ", position = \"fixed-top\", inverse = TRUE),
         tabsetPanel(
             id = \"tabset_id\",
             ui_landing_page(\"landing_page\"),
@@ -725,13 +731,15 @@ write_shiny_app.default <- function(object,
         )
         cchoice <- reactiveVal()
         height_ratio <- ", height_ratio, " # used to control the height of the plot proportional to the window's height
+        landing_loaded <- FALSE
         observe({
             runjs(\"window.scrollTo(0, 0)\")
             tab_number <- as.integer(tabs_numbers[input$tabset_id])
             print(tab_number)
 
-            if (tab_number == 1) {
-            server_landing_page(\"landing_page\", height_ratio, reactive(input$dimension), session, \"", organism_enrichment, "\")
+            if (tab_number == 1 && !landing_loaded) {
+            landing_loaded <<- TRUE
+            server_landing_page(\"landing_page\", height_ratio, reactive(input$dimension), session, ", deparse1(organism_enrichment), ")
             }
             
             ",
@@ -763,7 +771,9 @@ write_shiny_app.default <- function(object,
 
 
     write(file_content, file.path(project_folder, "app.R"))
-    styler::style_file(file.path(project_folder, "app.R"))
+    if (requireNamespace("styler", quietly = TRUE)) {
+        styler::style_file(file.path(project_folder, "app.R"))
+    }
 }
 
 #' Add metadata to ClustAssess ShinyApp
@@ -786,33 +796,45 @@ add_metadata <- function(app_folder,
     metadata_file_name <- file.path(app_folder, "metadata.rds")
 
     if (!file.exists(metadata_file_name)) {
-        quit(glue::glue("The app folder {app_folder} should contain a file named `metadata.rds`!"))
+        stop(glue::glue("The app folder {app_folder} should contain a file named `metadata.rds`!"))
     }
 
     if (!is.data.frame(metadata)) {
-        quit("The `metadata` object should be a dataframe!")
+        stop("The `metadata` object should be a dataframe!")
     }
 
     existing_metadata <- readRDS(metadata_file_name)
+    if (nrow(metadata) != nrow(existing_metadata$metadata)) {
+        stop(glue::glue(
+            "The number of rows in `metadata` ({nrow(metadata)}) must match the existing app metadata ({nrow(existing_metadata$metadata)})."
+        ))
+    }
+    existing_cells <- rownames(existing_metadata$metadata)
+    if (!is.null(existing_cells) && .row_names_info(metadata, 1L) > 0L) {
+        new_cells <- rownames(metadata)
+        if (anyNA(new_cells) || anyDuplicated(new_cells)) {
+            stop("`metadata` rownames must be unique and non-missing.")
+        }
+        idx <- match(existing_cells, new_cells)
+        if (anyNA(idx)) {
+            stop("`metadata` rownames do not match the existing app cell names.")
+        }
+        metadata <- metadata[idx, , drop = FALSE]
+    }
     metadata_columns <- colnames(metadata)
     for (mtd_col in metadata_columns) {
-        if (is.factor(metadata[, mtd_col])) {
-            metadata[, mtd_col] <- droplevels(metadata[, mtd_col])
-            existing_metadata$metadata_unique[[mtd_col]] <- levels(metadata[, mtd_col])
-            if (length(existing_metadata$metadata_unique[[mtd_col]]) > 502) {
+        if (is.factor(metadata[, mtd_col]) || is.character(metadata[, mtd_col])) {
+            col_vals <- as.character(metadata[, mtd_col])
+            col_vals[is.na(col_vals)] <- "N/A"
+            col_factor <- factor(col_vals)
+            col_levels <- levels(col_factor)
+            col_colours <- generate_colours(length(col_levels), qualpalr_colorspace)
+            if (is.null(col_colours)) {
                 next
             }
-
-
-            existing_metadata$metadata_colors[[mtd_col]] <- generate_colours(length(existing_metadata$metadata_unique[[mtd_col]]), qualpalr_colorspace)
-        } else if (is.character(metadata[, mtd_col])) {
-            metadata[, mtd_col] <- factor(metadata[, mtd_col])
-            existing_metadata$metadata_unique[[mtd_col]] <- levels(metadata[, mtd_col])
-            if (length(existing_metadata$metadata_unique[[mtd_col]]) > 502) {
-                next
-            }
-
-            existing_metadata$metadata_colors[[mtd_col]] <- generate_colours(length(existing_metadata$metadata_unique[[mtd_col]]), qualpalr_colorspace)
+            existing_metadata$metadata_unique[[mtd_col]] <- col_levels
+            existing_metadata$metadata_colors[[mtd_col]] <- col_colours
+            metadata[, mtd_col] <- col_factor
         } else if (is.logical(metadata[, mtd_col])) {
             existing_metadata$metadata_unique[[mtd_col]] <- c(FALSE, TRUE)
             existing_metadata$metadata_colors[[mtd_col]] <- qualpalr::qualpal(2, colorspace = qualpalr_colorspace)$hex

@@ -62,6 +62,11 @@ process_clustering_arguments <- function(clustering_arguments, clustering_method
         clustering_arguments$num_iter <- NULL
     }
 
+    if ("num_iters" %in% names(clustering_arguments)) {
+        num_iters <- clustering_arguments$num_iters
+        clustering_arguments$num_iters <- NULL
+    }
+
     if (!("verbose" %in% names(clustering_arguments)) && !(clustering_method %in% 4:5)) {
         clustering_arguments$verbose <- FALSE
     }
@@ -107,7 +112,7 @@ get_clusters_from_clustassess_object <- function(clustassess_object,
     }
 
     if (!(feature_type %in% names(clustassess_object))) {
-        available_options <- setdiff(names(clustassess_object), "feature_stability")
+        available_options <- paste(setdiff(names(clustassess_object), "feature_stability"), collapse = ", ")
         stop(glue::glue("Feature type not found in clustassess object.\nAvailable options: {available_options}"))
     }
 
@@ -265,44 +270,49 @@ get_colour_vector_from_palette <- function(palette_name, is_inverse = FALSE, pla
     return(palette_colours)
 }
 
+as_dgc_matrix <- function(x) {
+    if (inherits(x, "dgCMatrix")) {
+        return(x)
+    }
+    methods::as(
+        methods::as(
+            methods::as(Matrix::Matrix(x, sparse = TRUE), "dMatrix"),
+            "generalMatrix"
+        ),
+        "CsparseMatrix"
+    )
+}
+
 read_sparse_matrix_from_app <- function(app_folder, nrows_chunk = 1000, refresh_interval = 1) {
     app_path <- file.path(app_folder, "expression.h5")
     if (!file.exists(app_path)) {
         stop("The file 'expression.h5' does not exist in the specified app folder.")
     }
 
-    if (!("expression_matrix" %in% rhdf5::h5ls(app_path, recursive = 1)$name)) {
+    h5_contents <- rhdf5::h5ls(app_path, recursive = 1)
+    if (!("expression_matrix" %in% h5_contents$name)) {
         stop("The 'expression_matrix' dataset is not found in the 'expression.h5' file.")
     }
 
-    matrix_size <- rhdf5::h5ls(app_path, recursive = 1)
-    matrix_size <- strsplit(matrix_size[matrix_size$name == "expression_matrix", "dim"], " x ")[[1]]
+    matrix_size <- strsplit(h5_contents[h5_contents$name == "expression_matrix", "dim"], " x ")[[1]]
+    total_rows <- as.numeric(matrix_size[1])
+    nchunks <- ceiling(total_rows / nrows_chunk)
 
-    nchunks <- floor(as.numeric(matrix_size[1]) / nrows_chunk)
-
-    final_matrix <- NULL
+    chunks <- vector("list", nchunks)
     for (i in seq_len(nchunks)) {
         start_row <- (i - 1) * nrows_chunk + 1
-        end_row <- min(i * nrows_chunk, as.numeric(matrix_size[1]))
+        end_row <- min(i * nrows_chunk, total_rows)
 
-        chunk <- methods::as(rhdf5::h5read(app_path, "expression_matrix", index = list(start_row:end_row, NULL)), "dgCMatrix")
-        if (is.null(final_matrix)) {
-            final_matrix <- chunk
-        } else {
-            final_matrix <- rbind(final_matrix, chunk)
-        }
+        chunks[[i]] <- as_dgc_matrix(
+            rhdf5::h5read(app_path, "expression_matrix", index = list(start_row:end_row, NULL))
+        )
 
         if (i %% refresh_interval == 0) {
             gc()
         }
     }
 
-    if (nchunks * nrows_chunk < as.numeric(matrix_size[1])) {
-        start_row <- nchunks * nrows_chunk + 1
-        end_row <- as.numeric(matrix_size[1])
-        chunk <- methods::as(rhdf5::h5read(app_path, "expression_matrix", index = list(start_row:end_row, NULL)), "dgCMatrix")
-        final_matrix <- rbind(final_matrix, chunk)
-    }
+    final_matrix <- if (length(chunks) == 1L) chunks[[1L]] else do.call(rbind, chunks)
 
     rownames(final_matrix) <- as.character(rhdf5::h5read(app_path, "genes"))
     colnames(final_matrix) <- as.character(rhdf5::h5read(app_path, "cells"))

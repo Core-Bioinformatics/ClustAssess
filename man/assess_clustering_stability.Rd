@@ -47,11 +47,12 @@ clustering method. More details can be found in the Seurat's \code{FindClusters}
 \value{
 A list having two fields:
 \itemize{
-\item \code{all} - a list that contains, for each clustering method and each resolution
-value, the EC consistency between the partitions obtained by changing the seed
-\item \code{filtered} - similar to \code{all}, but for each configuration, we determine the
-number of clusters that appears the most and use only the partitions with this
-size
+\item \code{split_by_resolution} - a list that contains, for each clustering method and
+each resolution value, the merged partitions grouped by cluster count and their
+EC consistency across seeds
+\item \code{split_by_k} - a list that contains, for each clustering method and each
+observed number of clusters \code{k}, the merged partitions and EC consistency
+aggregated across resolutions producing \code{k} clusters
 }
 }
 \description{

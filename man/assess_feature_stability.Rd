@@ -19,14 +19,13 @@ assess_feature_stability(
     min(actual_npcs, max(1L, ncol(dt_mtx)\%/\%2))
      control_blas <-
     is_package_installed("RhpcBLASctl")
-     if (control_blas)
+     if (control_blas) {
 
     RhpcBLASctl::blas_set_num_threads(foreach::getDoParWorkers())
+        on.exit(RhpcBLASctl::blas_set_num_threads(1), add = TRUE)
+     }
      embedding <-
     stats::prcomp(x = dt_mtx, rank. = actual_npcs)$x
-     if (control_blas)
-
-    RhpcBLASctl::blas_set_num_threads(1)
      rownames(embedding) <- rownames(dt_mtx)
    
      colnames(embedding) <- paste0("PC_", seq_len(ncol(embedding)))

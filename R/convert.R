@@ -135,9 +135,21 @@ get_expression_matrix_from_clustassess_app <- function(app_folder,
     if (!use_all_genes) {
         used_genes <- as.character(rhdf5::h5read(stab_path, paste0(stable_feature_type, "/feature_list")))
         used_genes <- used_genes[seq_len(as.integer(stable_feature_set_size))]
-        expr_matrix <- rhdf5::h5read(expr_path, "expression_matrix")
-        rownames(expr_matrix) <- gene_names
-        expr_matrix <- expr_matrix[used_genes, , drop = FALSE]
+        row_idx <- match(used_genes, gene_names)
+        if (anyNA(row_idx)) {
+            missing_genes <- used_genes[is.na(row_idx)]
+            stop(paste0(
+                "Some requested genes were not found in expression.h5: ",
+                paste(utils::head(missing_genes, 5), collapse = ", ")
+            ))
+        }
+        unique_idx <- sort(unique(row_idx))
+        expr_matrix <- rhdf5::h5read(
+            expr_path,
+            "expression_matrix",
+            index = list(unique_idx, NULL)
+        )
+        expr_matrix <- expr_matrix[match(row_idx, unique_idx), , drop = FALSE]
         gc()
         gene_names <- used_genes
     } else {
@@ -200,14 +212,58 @@ get_info_from_clustassess_app <- function(app_folder,
         return(cbind(metadata_df, clusters_df))
     }
 
+    stable_n_clusters <- as.character(stable_n_clusters)
+    present_k <- character(0)
     for (k in stable_n_clusters) {
-        if (!(paste0("stable_", k, "_clusters") %in% colnames(metadata_df))) {
-            metadata_df[[paste0("stable_", k, "_clusters")]] <- clusters_df[[paste0("stable_", k, "_clusters")]]
+        col_name <- paste0("stable_", k, "_clusters")
+        if (!(col_name %in% colnames(clusters_df))) {
+            next
+        }
+        present_k <- c(present_k, k)
+        if (!(col_name %in% colnames(metadata_df))) {
+            metadata_df[[col_name]] <- clusters_df[[col_name]]
             metadata_df[[paste0("ecc_", k)]] <- clusters_df[[paste0("ecc_", k)]]
         }
     }
+    if (length(unique(present_k)) != length(unique(stable_n_clusters))) {
+        warning(paste0(
+            "Only the n clusters of ",
+            paste(unique(present_k), collapse = " "),
+            " are obtained for the provided configuration."
+        ))
+    }
 
     return(metadata_df)
+}
+
+align_cell_table <- function(obj, cell_names, label) {
+    if (nrow(obj) != length(cell_names)) {
+        stop(paste0(
+            "The number of rows in ", label,
+            " should be equal to the number of cells in normalized_expression_matrix"
+        ))
+    }
+    has_explicit <- if (is.data.frame(obj)) {
+        .row_names_info(obj, 1L) > 0L
+    } else {
+        !is.null(rownames(obj))
+    }
+    if (!is.null(cell_names) && has_explicit) {
+        obj_names <- rownames(obj)
+        if (anyNA(obj_names) || anyDuplicated(obj_names)) {
+            stop(paste0(label, " rownames must be unique and non-missing."))
+        }
+        if (anyNA(cell_names) || anyDuplicated(cell_names)) {
+            stop("normalized_expression_matrix colnames must be unique and non-missing.")
+        }
+        idx <- match(cell_names, obj_names)
+        if (anyNA(idx)) {
+            stop(paste0(label, " rownames do not match normalized_expression_matrix cell names."))
+        }
+        obj <- obj[idx, , drop = FALSE]
+    }
+    rownames(obj) <- cell_names
+    obj
 }
 
 #' Create monocle object
@@ -258,12 +314,12 @@ create_monocle_default <- function(normalized_expression_matrix,
     if (is.null(count_matrix)) {
         count_matrix <- normalized_expression_matrix
     } else {
-        count_matrix <- count_matrix[rownames(normalized_expression_matrix), colnames(normalized_expression_matrix)]
+        count_matrix <- count_matrix[rownames(normalized_expression_matrix), colnames(normalized_expression_matrix), drop = FALSE]
     }
 
     # check if normalized expression matrix is sparse
     if (!inherits(normalized_expression_matrix, "dgCMatrix")) {
-        normalized_expression_matrix <- methods::as(normalized_expression_matrix, "dgCMatrix")
+        normalized_expression_matrix <- as_dgc_matrix(normalized_expression_matrix)
         gc()
     }
 
@@ -276,11 +332,7 @@ create_monocle_default <- function(normalized_expression_matrix,
             row.names = cell_names
         )
     } else {
-        if (nrow(metadata_df) != ncol(normalized_expression_matrix)) {
-            stop("The number of rows in metadata_df should be equal to the number of cells in normalized_expression_matrix")
-        }
-
-        rownames(metadata_df) <- cell_names
+        metadata_df <- align_cell_table(metadata_df, cell_names, "metadata_df")
     }
 
     monocle_cds <- monocle3::new_cell_data_set(
@@ -299,13 +351,13 @@ create_monocle_default <- function(normalized_expression_matrix,
     monocle_cds@assays@data$normalized_data <- normalized_expression_matrix
 
     if (!is.null(pca_embedding)) {
-        rownames(pca_embedding) <- cell_names
+        pca_embedding <- align_cell_table(pca_embedding, cell_names, "pca_embedding")
         colnames(pca_embedding) <- paste0("PC_", seq_len(ncol(pca_embedding)))
         monocle_cds@int_colData$reducedDims$PCA <- pca_embedding
     }
 
     if (!is.null(umap_embedding)) {
-        rownames(umap_embedding) <- cell_names
+        umap_embedding <- align_cell_table(umap_embedding, cell_names, "umap_embedding")
         colnames(umap_embedding) <- paste0("UMAP_", seq_len(ncol(umap_embedding)))
         monocle_cds@int_colData$reducedDims$UMAP <- umap_embedding
     } else {
@@ -416,14 +468,14 @@ create_monocle_from_clustassess <- function(normalized_expression_matrix,
     }
 
     if (is.null(cell_names)) {
-        stop("The expression matrix should contain gene names as colnames.")
+        stop("The expression matrix should contain cell names as colnames.")
     }
 
     if (!use_all_genes) {
         used_genes <- clustassess_object[[stable_feature_type]]$feature_list[seq_len(as.integer(stable_feature_set_size))]
-        normalized_expression_matrix <- normalized_expression_matrix[used_genes, ]
+        normalized_expression_matrix <- normalized_expression_matrix[used_genes, , drop = FALSE]
         if (!is.null(count_matrix)) {
-            count_matrix <- count_matrix[used_genes, ]
+            count_matrix <- count_matrix[used_genes, , drop = FALSE]
         }
 
         gene_names <- used_genes
@@ -439,7 +491,7 @@ create_monocle_from_clustassess <- function(normalized_expression_matrix,
         stable_n_clusters <- as.character(stable_n_clusters)
         which_present <- which(available_n_clusters %in% stable_n_clusters)
 
-        if (length(which_present) != length(available_n_clusters)) {
+        if (length(which_present) != length(unique(stable_n_clusters))) {
             warning(paste0("Only the n clusters of ", paste(available_n_clusters[which_present], collapse = " "), " are obtained for the provided configuration."))
         }
 
@@ -529,8 +581,15 @@ create_monocle_from_clustassess_app <- function(app_folder,
     }
  
     if (!use_all_genes) {
-        used_genes <- rhdf5::h5read(stab_path, paste0(stable_feature_type, "/feature_list"))
+        used_genes <- as.character(rhdf5::h5read(stab_path, paste0(stable_feature_type, "/feature_list")))
         used_genes <- used_genes[seq_len(as.integer(stable_feature_set_size))]
+        missing_genes <- setdiff(used_genes, rownames(expr_matrix))
+        if (length(missing_genes) > 0L) {
+            stop(paste0(
+                "Some requested genes were not found in expression.h5: ",
+                paste(utils::head(missing_genes, 5), collapse = ", ")
+            ))
+        }
         expr_matrix <- expr_matrix[used_genes, , drop = FALSE]
         gc()
         gene_names <- used_genes
@@ -554,7 +613,7 @@ create_monocle_from_clustassess_app <- function(app_folder,
         stable_n_clusters <- as.character(stable_n_clusters)
         which_present <- which(available_n_clusters %in% stable_n_clusters)
 
-        if (length(which_present) != length(available_n_clusters)) {
+        if (length(which_present) != length(unique(stable_n_clusters))) {
             warning(paste0("Only the n clusters of ", paste(available_n_clusters[which_present], collapse = " "), " are obtained for the provided configuration."))
         }
 
@@ -629,16 +688,32 @@ create_seurat_object_default <- function(normalized_expression_matrix,
                                          metadata_df = NULL,
                                          verbose = FALSE) {
     if (!inherits(normalized_expression_matrix, "dgCMatrix")) {
-        normalized_expression_matrix <- Matrix::Matrix(normalized_expression_matrix, sparse = TRUE)
+        normalized_expression_matrix <- as_dgc_matrix(normalized_expression_matrix)
     }
 
     if (is.null(count_matrix)) {
-        count_matrix <- normalized_expression_matrix + min(normalized_expression_matrix@x)
+        if (length(normalized_expression_matrix@x) > 0L && min(normalized_expression_matrix@x) < 0) {
+            stop("normalized_expression_matrix contains negative values; provide an explicit non-negative count_matrix.")
+        }
+        count_matrix <- normalized_expression_matrix
     } else {
-        count_matrix <- count_matrix[rownames(normalized_expression_matrix), colnames(normalized_expression_matrix)]
+        count_matrix <- count_matrix[rownames(normalized_expression_matrix), colnames(normalized_expression_matrix), drop = FALSE]
     }
 
     cell_names <- colnames(normalized_expression_matrix)
+    orig_features <- rownames(normalized_expression_matrix)
+    if (!is.null(orig_features)) {
+        seurat_features <- gsub("_", "-", orig_features, fixed = TRUE)
+        if (anyDuplicated(seurat_features)) {
+            dup_feats <- unique(seurat_features[duplicated(seurat_features)])
+            stop(paste0(
+                "Feature names collide after Seurat's '_' to '-' normalization: ",
+                paste(utils::head(dup_feats, 5), collapse = ", ")
+            ))
+        }
+        rownames(normalized_expression_matrix) <- seurat_features
+        rownames(count_matrix) <- seurat_features
+    }
 
     if (is.null(metadata_df)) {
         metadata_df <- data.frame(
@@ -646,11 +721,7 @@ create_seurat_object_default <- function(normalized_expression_matrix,
             row.names = cell_names
         )
     } else {
-        if (nrow(metadata_df) != ncol(normalized_expression_matrix)) {
-            stop("The number of rows in metadata_df should be equal to the number of cells in normalized_expression_matrix")
-        }
-
-        rownames(metadata_df) <- cell_names
+        metadata_df <- align_cell_table(metadata_df, cell_names, "metadata_df")
     }
 
     seurat_obj <- Seurat::CreateSeuratObject(
@@ -659,32 +730,50 @@ create_seurat_object_default <- function(normalized_expression_matrix,
     )
 
     seurat_obj <- Seurat::NormalizeData(seurat_obj, verbose = verbose)
-    seurat_obj@assays$RNA@layers$data <- normalized_expression_matrix
+    if (nrow(seurat_obj) != nrow(normalized_expression_matrix) ||
+        ncol(seurat_obj) != ncol(normalized_expression_matrix) ||
+        !identical(rownames(seurat_obj), rownames(normalized_expression_matrix)) ||
+        !identical(colnames(seurat_obj), colnames(normalized_expression_matrix))) {
+        stop("Created Seurat object dimnames do not match normalized_expression_matrix.")
+    }
+    SeuratObject::LayerData(seurat_obj, assay = "RNA", layer = "data") <- normalized_expression_matrix
     seurat_obj <- Seurat::ScaleData(seurat_obj, verbose = verbose)
     seurat_obj <- Seurat::FindVariableFeatures(seurat_obj, selection.method = "vst", nfeatures = 2000, verbose = verbose)
 
     if (!is.null(pca_embedding)) {
-        rownames(pca_embedding) <- cell_names
+        pca_embedding <- align_cell_table(pca_embedding, cell_names, "pca_embedding")
+        rownames(pca_embedding) <- colnames(seurat_obj)
         colnames(pca_embedding) <- paste0("PC_", seq_len(ncol(pca_embedding)))
         seurat_obj$pca <- SeuratObject::CreateDimReducObject(
             embedding = pca_embedding,
-            key = "PCA"
+            key = "PC_",
+            assay = "RNA"
         )
         npcs <- ncol(pca_embedding)
     } else {
-        npcs <- min(30, ncol(normalized_expression_matrix) %/% 2)
+        npcs <- max(1L, min(30L, ncol(normalized_expression_matrix) %/% 2L))
         seurat_obj <- Seurat::RunPCA(seurat_obj, npcs = npcs, verbose = verbose)
+        npcs <- ncol(Seurat::Embeddings(seurat_obj, "pca"))
     }
 
     if (!is.null(umap_embedding)) {
-        rownames(umap_embedding) <- cell_names
+        umap_embedding <- align_cell_table(umap_embedding, cell_names, "umap_embedding")
+        rownames(umap_embedding) <- colnames(seurat_obj)
         colnames(umap_embedding) <- paste0("UMAP_", seq_len(ncol(umap_embedding)))
         seurat_obj$umap <- SeuratObject::CreateDimReducObject(
             embedding = umap_embedding,
-            key = "UMAP"
+            key = "UMAP_",
+            assay = "RNA"
         )
     } else {
-        seurat_obj <- Seurat::RunUMAP(seurat_obj, reduction = "pca", dims = seq_len(npcs), verbose = verbose)
+        n_umap_neigh <- max(2L, min(30L, ncol(seurat_obj) - 1L))
+        seurat_obj <- Seurat::RunUMAP(
+            seurat_obj,
+            reduction = "pca",
+            dims = seq_len(npcs),
+            n.neighbors = n_umap_neigh,
+            verbose = verbose
+        )
     }
 
     return(seurat_obj)

@@ -155,6 +155,9 @@ clustering_functions <- function(object,
 # matrix an undirected weighted graph. An igraph is used as it is.
 leiden_graph <- function(object) {
     if (!inherits(object, "igraph")) {
+        if (!inherits(object, "dgCMatrix")) {
+            object <- as_dgc_matrix(object)
+        }
         is_nn <- all(object@x == 1)
         if (is_nn) {
             object <- igraph::graph_from_adjacency_matrix(
@@ -413,9 +416,11 @@ automatic_stability_assessment <- function(expression_matrix,
                                                # check using RhpcBLASctl::blas_get_num_procs()
                                                actual_npcs <- min(actual_npcs, max(1L, ncol(dt_mtx) %/% 2))
                                                control_blas <- is_package_installed("RhpcBLASctl")
-                                               if (control_blas) RhpcBLASctl::blas_set_num_threads(foreach::getDoParWorkers())
+                                               if (control_blas) {
+                                                   RhpcBLASctl::blas_set_num_threads(foreach::getDoParWorkers())
+                                                   on.exit(RhpcBLASctl::blas_set_num_threads(1), add = TRUE)
+                                               }
                                                embedding <- stats::prcomp(x = dt_mtx, rank. = actual_npcs)$x
-                                               if (control_blas) RhpcBLASctl::blas_set_num_threads(1)
 
                                                rownames(embedding) <- rownames(dt_mtx)
                                                colnames(embedding) <- paste0("PC_", seq_len(ncol(embedding)))

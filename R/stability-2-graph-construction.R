@@ -42,6 +42,9 @@ get_nn_conn_comps_umap <- function(embedding,
     ) %dopar% {
         # perform the UMAP dimensionality reduction
         set.seed(seed)
+        if ("seed" %in% names(umap_arguments)) {
+            umap_arguments$seed <- seed
+        }
         umap_embedding <- do.call(uwot::umap, c(list(X = shared_embedding), umap_arguments))
         colnames(umap_embedding) <- paste0("UMAP_", seq_len(ncol(umap_embedding)))
         rownames(umap_embedding) <- rownames(shared_embedding)
@@ -144,8 +147,12 @@ get_nn_conn_comps <- function(embedding,
     if (!is.numeric(n_neigh_sequence)) {
         stop("n_neigh_sequence parameter should be numeric")
     }
-    # convert number of neighbours to integers
-    n_neigh_sequence <- sort(as.integer(n_neigh_sequence))
+    if (length(n_neigh_sequence) == 0L ||
+        any(!is.finite(n_neigh_sequence) | n_neigh_sequence < 1 | n_neigh_sequence != floor(n_neigh_sequence))) {
+        stop("n_neigh_sequence must contain positive integers")
+    }
+    # convert number of neighbours to sorted unique integers
+    n_neigh_sequence <- sort(unique(as.integer(n_neigh_sequence)))
 
     if (!is.numeric(n_repetitions) || length(n_repetitions) > 1) {
         stop("n_repetitions parameter should be numeric")
@@ -682,7 +689,7 @@ assess_nn_stability_pca <- function(embedding,
         n_neigh_ec_consistency = nn_ecs_object,
         n_different_partitions = lapply(partitions_list, function(config) {
             sapply(config, function(n_neigh) {
-                length(n_neigh)
+                length(n_neigh$partitions)
             })
         })
     )
@@ -761,6 +768,9 @@ assess_nn_stability_umap <- function(embedding,
     ) %dopar% {
         # perform the dimensionality reduction
         set.seed(seed)
+        if ("seed" %in% names(umap_arguments)) {
+            umap_arguments$seed <- seed
+        }
         umap_rng_kind <- RNGkind()
         row_names <- rownames(shared_embedding)
         embedding <- do.call(uwot::umap, c(list(X = shared_embedding), umap_arguments))
@@ -889,7 +899,7 @@ assess_nn_stability_umap <- function(embedding,
         n_neigh_ec_consistency = nn_ecs_object,
         n_different_partitions = lapply(partitions_list, function(config) {
             sapply(config, function(n_neigh) {
-                length(n_neigh)
+                length(n_neigh$partitions)
             })
         })
     )
@@ -921,8 +931,12 @@ replay_umap_embedding <- function(embedding, umap_arguments, seed, rng_kind) {
     # PSOCK workers can use a different RNG kind (e.g. clusterSetRNGStream).
     do.call(RNGkind, as.list(rng_kind))
     set.seed(seed)
+    replay_args <- process_umap_arguments(umap_arguments, nrow(embedding))
+    if ("seed" %in% names(replay_args)) {
+        replay_args$seed <- seed
+    }
     result <- do.call(uwot::umap, c(
-        list(X = embedding), process_umap_arguments(umap_arguments, nrow(embedding))
+        list(X = embedding), replay_args
     ))
     rownames(result) <- rownames(embedding)
     colnames(result) <- paste0("UMAP_", seq_len(ncol(result)))
@@ -1021,8 +1035,12 @@ assess_nn_stability <- function(embedding,
     if (!is.numeric(n_neigh_sequence)) {
         stop("n_neigh_sequence parameter should be numeric")
     }
-    # convert number of neighbours to integers
-    n_neigh_sequence <- sort(as.integer(n_neigh_sequence))
+    if (length(n_neigh_sequence) == 0L ||
+        any(!is.finite(n_neigh_sequence) | n_neigh_sequence < 1 | n_neigh_sequence != floor(n_neigh_sequence))) {
+        stop("n_neigh_sequence must contain positive integers")
+    }
+    # convert number of neighbours to sorted unique integers
+    n_neigh_sequence <- sort(unique(as.integer(n_neigh_sequence)))
 
     if (!is.numeric(n_repetitions) || length(n_repetitions) > 1) {
         stop("n_repetitions parameter should be numeric")
