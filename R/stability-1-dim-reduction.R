@@ -149,7 +149,7 @@ assess_feature_stability <- function(data_matrix,
     }
 
     # transpose the matrix to have observations on rows and features on columns
-    if (inherits(data_matrix, "dgCMatrix")) {
+    if (inherits(data_matrix, "Matrix")) {
         data_matrix <- Matrix::t(data_matrix)
     } else {
         data_matrix <- t(data_matrix)
@@ -170,11 +170,11 @@ assess_feature_stability <- function(data_matrix,
         stop("feature_type parameter should be a string")
     }
 
-    if (!is.numeric(n_repetitions) || length(n_repetitions) > 1) {
-        stop("n_repetitions parameter should be numeric")
+    if (!is.numeric(resolution) || length(resolution) == 0L || any(!is.finite(resolution))) {
+        stop("resolution parameter should be a non-empty finite numeric vector")
     }
-    # convert n_repetitions to integers
-    n_repetitions <- as.integer(n_repetitions)
+    resolution <- unique(resolution)
+    res_labels <- format_unique_resolution_labels(resolution)
 
     if (!(graph_reduction_type %in% c("PCA", "UMAP"))) {
         stop("graph_reduction_type parameter should take one of these values: 'PCA' or 'UMAP'")
@@ -190,8 +190,9 @@ assess_feature_stability <- function(data_matrix,
         stop("ecs_thresh parameter should be numeric")
     }
 
-    if (!is.numeric(clustering_algorithm) || length(clustering_algorithm) > 1 || !(clustering_algorithm %in% 1:7)) {
-        stop("algorithm should be a number between 1 and 7")
+    if (!is.numeric(clustering_algorithm) || length(clustering_algorithm) != 1L ||
+        !is.finite(clustering_algorithm) || !(clustering_algorithm %in% 1:7)) {
+        stop("algorithm should be a single number between 1 and 7")
     }
 
     if (is.null(rownames(data_matrix))) {
@@ -212,15 +213,8 @@ assess_feature_stability <- function(data_matrix,
     pca_list[[object_name]] <- list()
 
     # create a seed sequence if it's not provided
-    if (is.null(seed_sequence)) {
-        seed_sequence <- seq(
-            from = 1,
-            by = 100,
-            length.out = n_repetitions
-        )
-    } else {
-        n_repetitions <- length(seed_sequence)
-    }
+    seed_sequence <- validate_seed_sequence(seed_sequence, n_repetitions)
+    n_repetitions <- length(seed_sequence)
 
     umap_arguments <- process_umap_arguments(umap_arguments, ncells)
 
@@ -294,11 +288,18 @@ assess_feature_stability <- function(data_matrix,
             "clustering_functions",
             "clustering_arguments",
             "resolution",
+            "res_labels",
             "prune_value",
             "ncells"
         )
 
-        use_shared_obj <- ncores > 1 && is_package_installed("SharedObject")
+        workers_have_native <- if (ncores > 1L) workers_have_native_clustassess() else TRUE
+        use_parallel <- (ncores > 1L) && (graph_reduction_type == "PCA" || workers_have_native)
+        if (ncores > 1L && graph_reduction_type == "UMAP" && !use_parallel) {
+            message("Registered parallel workers do not have the ClustAssess native library loaded; falling back to sequential execution for UMAP feature stability.")
+        }
+
+        use_shared_obj <- use_parallel && is_package_installed("SharedObject")
         if (graph_reduction_type == "PCA") {
             needed_vars <- c(needed_vars, "shared_neigh_matrix")
             if (use_shared_obj) {
@@ -307,15 +308,20 @@ assess_feature_stability <- function(data_matrix,
                 shared_neigh_matrix <- neigh_matrix
             }
         } else {
+            umap_input_embedding <- as_umap_embedding_matrix(embedding)
             needed_vars <- c(needed_vars, "shared_embedding")
             if (use_shared_obj) {
-                shared_embedding <- SharedObject::share(embedding)
+                shared_embedding <- SharedObject::share(umap_input_embedding)
             } else {
-                shared_embedding <- embedding
+                shared_embedding <- umap_input_embedding
             }
         }
 
-        package_needed <- c()
+        package_needed <- if (use_parallel && workers_have_native) {
+            worker_packages_if_installed("ClustAssess")
+        } else {
+            character(0)
+        }
         if (length(intersect(clustering_arguments$algorithm, 4:5)) > 0) {
             package_needed <- c(package_needed, "leiden")
         }
@@ -323,25 +329,25 @@ assess_feature_stability <- function(data_matrix,
         all_vars <- ls()
         seed <- 0
         seed_chunk <- NULL
+        par_op <- if (use_parallel) foreach::`%dopar%` else foreach::`%do%`
 
         # send the name of the umap arguments
         # The results come in seed order, whatever order the workers finish in.
         # In PCA mode with multiple workers, chunk contiguous seed ranges to reduce
         # foreach task scheduling and result-collection overhead while keeping seed order.
         partitions_list[[step]] <- tryCatch(
-            if (graph_reduction_type == "PCA" && ncores > 1L && length(seed_sequence) > ncores) {
+            if (graph_reduction_type == "PCA" && use_parallel && length(seed_sequence) > ncores) {
                 n_chunks <- min(as.integer(ncores), length(seed_sequence))
                 seed_chunks <- split(
                     seed_sequence,
                     sort(rep(seq_len(n_chunks), length.out = length(seed_sequence)))
                 )
-                chunked_results <- foreach::foreach(
+                chunked_results <- par_op(foreach::foreach(
                     seed_chunk = seed_chunks,
                     .inorder = TRUE,
-                    .noexport = c(all_vars[!(all_vars %in% needed_vars)], "seed_chunks", "n_chunks"),
-                    .export = c("run_optional_gc", "getNNmatrix", "get_highest_prune_param", "highest_prune_param_cpp"),
+                    .noexport = c(all_vars[!(all_vars %in% needed_vars)], "seed_chunks", "n_chunks", "par_op"),
                     .packages = package_needed
-                ) %dopar% {
+                ), {
                     lapply(seed_chunk, function(seed) {
                         cluster_results <- lapply(resolution, function(r) {
                             cl_res <- do.call(
@@ -363,19 +369,19 @@ assess_feature_stability <- function(data_matrix,
                             )
                         })
 
-                        names(cluster_results) <- as.character(resolution)
+                        names(cluster_results) <- res_labels
                         cluster_results
                     })
-                }
+                })
                 unlist(chunked_results, recursive = FALSE, use.names = FALSE)
             } else {
-                foreach::foreach(
+                par_op(foreach::foreach(
                     seed = seed_sequence,
                     .inorder = TRUE,
-                    .noexport = all_vars[!(all_vars %in% needed_vars)],
+                    .noexport = c(all_vars[!(all_vars %in% needed_vars)], "par_op"),
                     .export = c("run_optional_gc", "getNNmatrix", "get_highest_prune_param", "highest_prune_param_cpp"),
                     .packages = package_needed
-                ) %dopar% {
+                ), {
                     if (graph_reduction_type == "UMAP") {
                         row_names <- rownames(shared_embedding)
                         # calculate the umap embedding from the seed of the
@@ -442,7 +448,7 @@ assess_feature_stability <- function(data_matrix,
                             )
                         })
 
-                        names(cluster_results) <- as.character(resolution)
+                        names(cluster_results) <- res_labels
                         return(cluster_results)
                     }
 
@@ -468,9 +474,9 @@ assess_feature_stability <- function(data_matrix,
                         )
                     })
 
-                    names(cluster_results) <- as.character(resolution)
+                    names(cluster_results) <- res_labels
                     cluster_results
-                }
+                })
             },
         finally = {
             if (use_shared_obj) {
@@ -487,7 +493,7 @@ assess_feature_stability <- function(data_matrix,
             umap_embedding <- base::do.call(
                 uwot::umap,
                 c(
-                    list(X = embedding),
+                    list(X = as_umap_embedding_matrix(embedding)),
                     umap_arguments
                 )
             )
@@ -499,7 +505,7 @@ assess_feature_stability <- function(data_matrix,
         }
 
         # merge the identical partitions into the same object
-        partitions_list[[step]] <- lapply(as.character(resolution), function(r) {
+        partitions_list[[step]] <- lapply(res_labels, function(r) {
             merge_partitions(
                 lapply(partitions_list[[step]], function(x) {
                     x[[r]]
@@ -509,11 +515,11 @@ assess_feature_stability <- function(data_matrix,
             )
         })
 
-        names(partitions_list[[step]]) <- as.character(resolution)
+        names(partitions_list[[step]]) <- res_labels
 
         # update the returned object with a list containing the ecc,
         # the most frequent partition and the number of different partitions
-        steps_ecc_list[[object_name]][[step]] <- lapply(as.character(resolution), function(r) {
+        steps_ecc_list[[object_name]][[step]] <- lapply(res_labels, function(r) {
             list(
                 ecc = partitions_list[[step]][[r]]$ecc,
                 most_frequent_partition = partitions_list[[step]][[r]]$partitions[[1]],
@@ -521,7 +527,7 @@ assess_feature_stability <- function(data_matrix,
             )
         })
 
-        names(steps_ecc_list[[object_name]][[step]]) <- as.character(resolution)
+        names(steps_ecc_list[[object_name]][[step]]) <- res_labels
 
         if (verbose) {
             pb$tick(tokens = list(featuresize = step))
@@ -529,7 +535,7 @@ assess_feature_stability <- function(data_matrix,
     }
 
     steps <- as.character(steps)
-    resolution <- as.character(resolution)
+    resolution <- res_labels
 
     incremental_ecs_list <- list()
     incremental_ecs_list[[object_name]] <- list()
@@ -925,7 +931,7 @@ plot_feature_stability_mb_facet <- function(feature_object_list,
         }
     }
 
-    final_df$steps <- factor(final_df$steps, levels = stringr::str_sort(unique(final_df$steps), numeric = TRUE))
+    final_df$steps <- factor(final_df$steps, levels = sort_numeric_labels(unique(final_df$steps)))
     final_df$mb <- factor(final_df$mb)
     text.labs <- final_df %>%
         dplyr::group_by(.data$config_name, .data$steps, .data$mb) %>%
@@ -1032,7 +1038,7 @@ plot_feature_stability_ecs_facet <- function(feature_object_list,
         }
     }
 
-    final_df$steps <- factor(final_df$steps, levels = stringr::str_sort(unique(final_df$steps), numeric = TRUE))
+    final_df$steps <- factor(final_df$steps, levels = sort_numeric_labels(unique(final_df$steps)))
 
     ggplot2::ggplot(
         final_df,

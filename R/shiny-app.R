@@ -49,6 +49,101 @@ dense_rows_above_variance <- function(expression_matrix, chunk_size, threshold) 
     do.call(rbind, dense_chunks)
 }
 
+resolve_project_folder <- function(project_folder, create = FALSE) {
+    if (!is.character(project_folder) || length(project_folder) != 1L ||
+        is.na(project_folder) || !nzchar(project_folder)) {
+        stop("project_folder must be a single non-empty character path.", call. = FALSE)
+    }
+    expanded <- path.expand(project_folder)
+    if (isTRUE(create) && !dir.exists(expanded)) {
+        dir.create(expanded, recursive = TRUE)
+    }
+    if (dir.exists(expanded)) {
+        return(normalizePath(expanded, winslash = "/", mustWork = TRUE))
+    }
+    expanded
+}
+
+finalize_staged_file <- function(src, dst, exists_msg, fail_msg) {
+    if (file.exists(dst) || dir.exists(dst)) {
+        stop(exists_msg, call. = FALSE)
+    }
+    pin_res <- pin_file_cpp(src)
+    if (!identical(pin_res$status, "ok") ||
+        length(pin_res$id) != 6L ||
+        !inherits(pin_res$pin, "externalptr")) {
+        stop(fail_msg, call. = FALSE)
+    }
+    src_pin_owned <- TRUE
+    on.exit({
+        if (src_pin_owned) {
+            release_pinned_file_cpp(pin_res$pin)
+        }
+    }, add = TRUE)
+
+    linked <- isTRUE(suppressWarnings(file.link(src, dst)))
+    if (linked) {
+        # Verify `dst` while holding `pin_res$pin`: zero extra descriptors on
+        # POSIX (`lstat` + `fstat`), and in-place handle-slot reuse on Windows.
+        ver <- verify_hardlink_pin_cpp(dst, pin_res$id, pin_res$pin)
+        if (!identical(ver$status, "ok") || !inherits(ver$pin, "externalptr")) {
+            unlink_if_same_file_cpp(dst, pin_res$id, dirname(src), pin_res$pin)
+            stop(fail_msg, call. = FALSE)
+        }
+        if (!identical(ver$pin, pin_res$pin)) {
+            release_pinned_file_cpp(pin_res$pin)
+        }
+        src_pin_owned <- FALSE
+        return(list(path = dst, id = pin_res$id, pin = ver$pin))
+    }
+    release_pinned_file_cpp(pin_res$pin)
+    src_pin_owned <- FALSE
+
+    if (file.exists(dst) || dir.exists(dst)) {
+        stop(exists_msg, call. = FALSE)
+    }
+    copy_res <- exclusive_copy_file_cpp(src, dst)
+    if (identical(copy_res$status, "exists")) {
+        stop(exists_msg, call. = FALSE)
+    }
+    if (!identical(copy_res$status, "ok") ||
+        length(copy_res$id) != 6L ||
+        !inherits(copy_res$pin, "externalptr")) {
+        stop(fail_msg, call. = FALSE)
+    }
+    list(path = dst, id = copy_res$id, pin = copy_res$pin)
+}
+
+release_pinned_files <- function(entries) {
+    for (entry in entries) {
+        if (is.list(entry) && !is.null(entry$pin)) {
+            release_pinned_file_cpp(entry$pin)
+        }
+    }
+    invisible(NULL)
+}
+
+unlink_owned_files <- function(entries, quarantine_dir = "") {
+    for (entry in entries) {
+        if (is.list(entry) && !is.null(entry$path) && length(entry$id) == 6L) {
+            unlink_if_same_file_cpp(entry$path, entry$id, quarantine_dir, entry$pin)
+        }
+    }
+    invisible(NULL)
+}
+
+cleanup_stage_dir <- function(stage_dir, owned_stage_files) {
+    for (sf in owned_stage_files) {
+        if (file.exists(sf) && !dir.exists(sf)) {
+            unlink(sf, expand = FALSE)
+        }
+    }
+    if (dir.exists(stage_dir)) {
+        rmdir_if_empty_cpp(stage_dir)
+    }
+    invisible(NULL)
+}
+
 #' Write the objects for the ClustAssess ShinyApp
 #'
 #' @description Given the output of the ClustAssess pipeline, the expression matrix
@@ -80,6 +175,30 @@ write_objects <- function(clustassess_object,
                           gene_variance_threshold = 0,
                           summary_function = stats::median,
                           qualpalr_colorspace = list(h = c(0, 360), s = c(0.1, 0.5), l = c(0.6, 0.85))) {
+    write_objects_impl(
+        clustassess_object = clustassess_object,
+        expression_matrix = expression_matrix,
+        metadata = metadata,
+        project_folder = project_folder,
+        compression_level = compression_level,
+        chunk_size = chunk_size,
+        gene_variance_threshold = gene_variance_threshold,
+        summary_function = summary_function,
+        qualpalr_colorspace = qualpalr_colorspace,
+        extra_staged_files = list()
+    )
+}
+
+write_objects_impl <- function(clustassess_object,
+                               expression_matrix,
+                               metadata,
+                               project_folder = ".",
+                               compression_level = 6,
+                               chunk_size = 100,
+                               gene_variance_threshold = 0,
+                               summary_function = stats::median,
+                               qualpalr_colorspace = list(h = c(0, 360), s = c(0.1, 0.5), l = c(0.6, 0.85)),
+                               extra_staged_files = list()) {
     require_optional_packages("rhdf5", "write_objects()")
 
     if (!is.numeric(chunk_size) || length(chunk_size) != 1L || !is.finite(chunk_size) ||
@@ -139,24 +258,60 @@ write_objects <- function(clustassess_object,
                 expr_cells <- ca_cells
             }
         }
-        # Preflight required UMAP embeddings for top configurations before creating any files
-        top_ftypes <- setdiff(names(clustassess_object), c("feature_stability", "feature_ordering", "colors"))
+        reserved_h5_names <- c("feature_stability", "feature_ordering", "colors", "cells")
+        if (!is.null(clustassess_object$feature_stability$by_steps) && length(clustassess_object$feature_stability$by_steps) > 0L) {
+            validate_feature_set_names(names(clustassess_object$feature_stability$by_steps), "clustassess_object feature_stability$by_steps")
+        }
+        ca_top_names <- names(clustassess_object)
+        if (is.null(ca_top_names) || anyNA(ca_top_names) || any(!nzchar(ca_top_names)) || anyDuplicated(ca_top_names)) {
+            stop("clustassess_object must have unique non-empty names.", call. = FALSE)
+        }
+        top_non_meta <- ca_top_names[!(ca_top_names %in% c("feature_stability", "feature_ordering", "colors"))]
+        if (length(top_non_meta) > 0L) {
+            validate_feature_set_names(top_non_meta, "clustassess_object feature sets")
+        }
+        # Preflight required 2D UMAP embeddings (top configs AND feature_stability$embedding_list)
+        validate_umap_2d <- function(umap_mat, label) {
+            if (is.null(umap_mat)) {
+                stop(glue::glue(
+                    "{label} is missing a UMAP embedding. Re-run `automatic_stability_assessment()` with `compute_umap_embeddings = TRUE`."
+                ))
+            }
+            if (!is.matrix(umap_mat) && !inherits(umap_mat, "Matrix")) {
+                stop(glue::glue(
+                    "{label} has an invalid UMAP embedding (must be a finite numeric matrix with at least 2 columns and {ncol(expression_matrix)} rows)."
+                ))
+            }
+            umap_num <- as_umap_embedding_matrix(umap_mat)
+            if (!is.numeric(umap_num) || ncol(umap_num) < 2L ||
+                nrow(umap_num) != ncol(expression_matrix) || any(!is.finite(umap_num[, 1:2]))) {
+                stop(glue::glue(
+                    "{label} has an invalid UMAP embedding (must be a finite numeric matrix with at least 2 columns and {ncol(expression_matrix)} rows)."
+                ))
+            }
+        }
+        top_ftypes <- setdiff(names(clustassess_object), reserved_h5_names)
         for (ft in top_ftypes) {
             if (!is.list(clustassess_object[[ft]])) next
             for (sz in setdiff(names(clustassess_object[[ft]]), "feature_list")) {
                 cfg <- clustassess_object[[ft]][[sz]]
-                if (is.list(cfg) && is.null(cfg$umap)) {
-                    stop(glue::glue(
-                        "Configuration {ft}/{sz} is missing a UMAP embedding. Re-run `automatic_stability_assessment()` with `compute_umap_embeddings = TRUE`."
-                    ))
+                if (is.list(cfg)) {
+                    validate_umap_2d(cfg$umap, glue::glue("Configuration {ft}/{sz}"))
+                }
+            }
+        }
+        if (!is.null(clustassess_object$feature_stability$by_steps)) {
+            emb_list <- clustassess_object$feature_stability$embedding_list
+            for (ft in names(clustassess_object$feature_stability$by_steps)) {
+                for (sz in names(clustassess_object$feature_stability$by_steps[[ft]])) {
+                    fs_umap <- if (is.list(emb_list) && is.list(emb_list[[ft]])) emb_list[[ft]][[sz]] else NULL
+                    validate_umap_2d(fs_umap, glue::glue("feature_stability$embedding_list${ft}${sz}"))
                 }
             }
         }
     }
 
-    if (!dir.exists(project_folder)) {
-        dir.create(project_folder, recursive = TRUE)
-    }
+    project_folder <- resolve_project_folder(project_folder, create = TRUE)
 
     metadata_file_name <- file.path(project_folder, "metadata.rds")
     stability_file_name <- file.path(project_folder, "stability.h5")
@@ -269,14 +424,13 @@ write_objects <- function(clustassess_object,
     # Transactional sibling staging directory so failed exports leave no partial files
     stage_dir <- tempfile(".clustassess_stage_", tmpdir = project_folder)
     dir.create(stage_dir, recursive = TRUE)
-    on.exit({
-        if (dir.exists(stage_dir)) {
-            unlink(stage_dir, recursive = TRUE)
-        }
-    }, add = TRUE)
     stage_metadata_file <- file.path(stage_dir, "metadata.rds")
     stage_stability_file <- file.path(stage_dir, "stability.h5")
     stage_expr_file <- file.path(stage_dir, "expression.h5")
+    owned_stage_files <- c(stage_metadata_file, stage_expr_file, stage_stability_file)
+    on.exit({
+        cleanup_stage_dir(stage_dir, owned_stage_files)
+    }, add = TRUE)
 
     print(glue::glue("[{Sys.time()}] Writing the metadata"))
     saveRDS(
@@ -389,7 +543,7 @@ write_objects <- function(clustassess_object,
         overall_summary_dt_by_step <- do.call(rbind, overall_summary_by_step_list)
         overall_summary_dt_incremental <- do.call(rbind, overall_summary_incremental_list)
 
-        feature_ordering$resolution <- stringr::str_sort(resolution_values, numeric = TRUE)
+        feature_ordering$resolution <- sort_numeric_labels(resolution_values)
         # split the data tables by resolution
         clustassess_object$feature_stability$by_steps <- lapply(feature_ordering$resolution, function(resval) {
             subdt <- overall_dtable_by_step %>% dplyr::filter(.data$res == resval)
@@ -446,6 +600,15 @@ write_objects <- function(clustassess_object,
             for (fsize in feature_ordering$stable[[ftype]]) {
                 # remove the adjacency matrix, not needed for the shiny app
                 clustassess_object[[ftype]][[fsize]]$adj_matrix <- NULL
+                if (!is.null(clustassess_object[[ftype]][[fsize]]$pca)) {
+                    clustassess_object[[ftype]][[fsize]]$pca <- as_umap_embedding_matrix(clustassess_object[[ftype]][[fsize]]$pca)
+                }
+                if (!is.null(clustassess_object[[ftype]][[fsize]]$umap)) {
+                    clustassess_object[[ftype]][[fsize]]$umap <- as_umap_embedding_matrix(clustassess_object[[ftype]][[fsize]]$umap)
+                }
+                if (!is.null(clustassess_object[[ftype]][[fsize]]$graph_umap)) {
+                    clustassess_object[[ftype]][[fsize]]$graph_umap <- as_umap_embedding_matrix(clustassess_object[[ftype]][[fsize]]$graph_umap)
+                }
                 mbs_list <- list()
                 ecc_list <- list()
                 ecc_list_by_res <- list()
@@ -623,6 +786,32 @@ write_objects <- function(clustassess_object,
         if (!is.null(ca_cells)) {
             rhdf5::h5write(ca_cells, stage_stability_file, "cells", level = compression_level)
         }
+        if (is.list(clustassess_object$feature_stability$embedding_list)) {
+            for (ft in names(clustassess_object$feature_stability$embedding_list)) {
+                if (is.list(clustassess_object$feature_stability$embedding_list[[ft]])) {
+                    for (sz in names(clustassess_object$feature_stability$embedding_list[[ft]])) {
+                        if (!is.null(clustassess_object$feature_stability$embedding_list[[ft]][[sz]])) {
+                            clustassess_object$feature_stability$embedding_list[[ft]][[sz]] <- as_umap_embedding_matrix(
+                                clustassess_object$feature_stability$embedding_list[[ft]][[sz]]
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if (is.list(clustassess_object$feature_stability$pca_list)) {
+            for (ft in names(clustassess_object$feature_stability$pca_list)) {
+                if (is.list(clustassess_object$feature_stability$pca_list[[ft]])) {
+                    for (sz in names(clustassess_object$feature_stability$pca_list[[ft]])) {
+                        if (!is.null(clustassess_object$feature_stability$pca_list[[ft]][[sz]])) {
+                            clustassess_object$feature_stability$pca_list[[ft]][[sz]] <- as_umap_embedding_matrix(
+                                clustassess_object$feature_stability$pca_list[[ft]][[sz]]
+                            )
+                        }
+                    }
+                }
+            }
+        }
         rhdf5::h5write(
             clustassess_object$feature_stability,
             stage_stability_file,
@@ -638,41 +827,72 @@ write_objects <- function(clustassess_object,
         rhdf5::h5write(unique_colors, stage_stability_file, "colors", level = compression_level)
     }
 
-    moved_dests <- character(0)
-    rollback_moved <- function() {
-        if (length(moved_dests) > 0L) {
-            unlink(moved_dests)
-        }
-    }
-    move_staged <- function(src, dst) {
-        if (file.exists(dst) || dir.exists(dst)) {
-            rollback_moved()
-            stop(sprintf("Destination '%s' already exists; aborting export finalization.", dst), call. = FALSE)
-        }
-        ok <- isTRUE(suppressWarnings(file.rename(src, dst)))
-        if (!ok) {
-            copied <- isTRUE(suppressWarnings(file.copy(src, dst, overwrite = FALSE)))
-            if (!copied || !file.exists(dst)) {
-                if (file.exists(dst)) unlink(dst)
-                rollback_moved()
-                stop(sprintf("Failed to finalize staged file '%s'.", dst), call. = FALSE)
-            }
-            unlink(src)
-        }
-        moved_dests <<- c(moved_dests, dst)
-        invisible(dst)
-    }
-    tryCatch({
-        move_staged(stage_metadata_file, metadata_file_name)
-        move_staged(stage_expr_file, expr_file_name)
+    all_moves <- c(
+        list(
+            list(
+                src = stage_metadata_file,
+                dst = metadata_file_name,
+                exists_msg = sprintf("Destination '%s' already exists; aborting export finalization.", metadata_file_name),
+                fail_msg = sprintf("Failed to finalize staged file '%s'.", metadata_file_name)
+            ),
+            list(
+                src = stage_expr_file,
+                dst = expr_file_name,
+                exists_msg = sprintf("Destination '%s' already exists; aborting export finalization.", expr_file_name),
+                fail_msg = sprintf("Failed to finalize staged file '%s'.", expr_file_name)
+            )
+        ),
         if (!is.null(clustassess_object)) {
-            move_staged(stage_stability_file, stability_file_name)
+            list(list(
+                src = stage_stability_file,
+                dst = stability_file_name,
+                exists_msg = sprintf("Destination '%s' already exists; aborting export finalization.", stability_file_name),
+                fail_msg = sprintf("Failed to finalize staged file '%s'.", stability_file_name)
+            ))
+        },
+        extra_staged_files
+    )
+
+    moved_entries <- list()
+    export_complete <- FALSE
+    lock_handle <- export_dir_lock_cpp(project_folder)
+    on.exit({
+        if (!export_complete && length(moved_entries) > 0L) {
+            unlink_owned_files(moved_entries, quarantine_dir = stage_dir)
         }
-    }, error = function(e) {
-        rollback_moved()
-        stop(e)
+        release_pinned_files(moved_entries)
+        export_dir_unlock_cpp(lock_handle)
+        cleanup_stage_dir(stage_dir, owned_stage_files)
+    }, add = TRUE, after = FALSE)
+
+    for (mv in all_moves) {
+        if (file.exists(mv$dst) || dir.exists(mv$dst)) {
+            stop(mv$exists_msg, call. = FALSE)
+        }
+    }
+
+    for (mv in all_moves) {
+        base::suspendInterrupts({
+            entry <- finalize_staged_file(
+                src = mv$src,
+                dst = mv$dst,
+                exists_msg = mv$exists_msg,
+                fail_msg = mv$fail_msg
+            )
+            moved_entries[[length(moved_entries) + 1L]] <- entry
+        })
+    }
+    base::suspendInterrupts({
+        export_complete <- TRUE
     })
-    unlink(stage_dir, recursive = TRUE)
+    release_pinned_files(moved_entries)
+    export_dir_unlock_cpp(lock_handle)
+    for (mv in extra_staged_files) {
+        if (is.list(mv) && !is.null(mv$src) && file.exists(mv$src) && !dir.exists(mv$src)) {
+            unlink(mv$src, expand = FALSE)
+        }
+    }
+    cleanup_stage_dir(stage_dir, owned_stage_files)
     print(glue::glue("[{Sys.time()}] Done"))
 }
 
@@ -842,36 +1062,27 @@ write_shiny_app.default <- function(object,
         }
     }
 
-    if (!dir.exists(project_folder)) {
-        dir.create(project_folder, recursive = TRUE)
-    }
+    project_folder <- resolve_project_folder(project_folder, create = TRUE)
     app_file <- file.path(project_folder, "app.R")
     if (dir.exists(app_file) || file.exists(app_file)) {
         stop(glue::glue("Cannot write launcher: '{app_file}' already exists."))
     }
-
-    write_objects(
-        clustassess_object = clustassess_object,
-        expression_matrix = object,
-        metadata = metadata,
-        project_folder = project_folder,
-        compression_level = compression_level,
-        summary_function = summary_function,
-        qualpalr_colorspace = qualpalr_colorspace
-    )
-    exporter_files <- c(
+    candidate_exporter_files <- c(
         file.path(project_folder, "metadata.rds"),
         file.path(project_folder, "expression.h5"),
         if (!is.null(clustassess_object)) file.path(project_folder, "stability.h5")
     )
+    existing_targets <- candidate_exporter_files[file.exists(candidate_exporter_files) | dir.exists(candidate_exporter_files)]
+    if (length(existing_targets) > 0L) {
+        stop(glue::glue("File {existing_targets[1]} already exists!"))
+    }
 
     tmp_app <- tempfile(".app_stage_", tmpdir = project_folder, fileext = ".R")
-    app_write_started <- FALSE
     on.exit({
-        if (file.exists(tmp_app)) unlink(tmp_app)
+        if (file.exists(tmp_app)) unlink(tmp_app, expand = FALSE)
     }, add = TRUE)
-    tryCatch({
-        file_content <- paste0("
+
+    file_content <- paste0("
         required_app_pkgs <- c(\"shiny\", \"shinyjs\", \"shinyLP\", \"shinyWidgets\", \"rhdf5\", \"DT\", \"plotly\", \"vioplot\")
         missing_app_pkgs <- required_app_pkgs[!vapply(required_app_pkgs, requireNamespace, logical(1), quietly = TRUE)]
         if (length(missing_app_pkgs) > 0L) {
@@ -1067,28 +1278,21 @@ write_shiny_app.default <- function(object,
         if (requireNamespace("styler", quietly = TRUE)) {
             styler::style_file(tmp_app)
         }
-        if (dir.exists(app_file) || file.exists(app_file)) {
-            stop(glue::glue("Cannot write launcher: '{app_file}' already exists."), call. = FALSE)
-        }
-        app_write_started <- TRUE
-        ok_app <- isTRUE(suppressWarnings(file.rename(tmp_app, app_file)))
-        if (!ok_app) {
-            copied_app <- isTRUE(suppressWarnings(file.copy(tmp_app, app_file, overwrite = FALSE)))
-            if (!copied_app || !file.exists(app_file)) {
-                if (file.exists(app_file) && !dir.exists(app_file)) {
-                    unlink(app_file)
-                }
-                stop(glue::glue("Failed to finalize launcher '{app_file}'."), call. = FALSE)
-            }
-            unlink(tmp_app)
-        }
-    }, error = function(e) {
-        if (app_write_started && file.exists(app_file) && !dir.exists(app_file)) {
-            unlink(app_file)
-        }
-        unlink(exporter_files[file.exists(exporter_files)])
-        stop(e)
-    })
+        write_objects_impl(
+            clustassess_object = clustassess_object,
+            expression_matrix = object,
+            metadata = metadata,
+            project_folder = project_folder,
+            compression_level = compression_level,
+            summary_function = summary_function,
+            qualpalr_colorspace = qualpalr_colorspace,
+            extra_staged_files = list(list(
+                src = tmp_app,
+                dst = app_file,
+                exists_msg = glue::glue("Cannot write launcher: '{app_file}' already exists."),
+                fail_msg = glue::glue("Failed to finalize launcher '{app_file}'.")
+            ))
+        )
 }
 
 #' Add metadata to ClustAssess ShinyApp
@@ -1108,6 +1312,7 @@ write_shiny_app.default <- function(object,
 add_metadata <- function(app_folder,
                          metadata,
                          qualpalr_colorspace = list(h = c(0, 360), s = c(0.1, 0.5), l = c(0.6, 0.85))) { 
+    app_folder <- resolve_project_folder(app_folder, create = FALSE)
     metadata_file_name <- file.path(app_folder, "metadata.rds")
 
     if (!file.exists(metadata_file_name)) {
@@ -1147,6 +1352,7 @@ add_metadata <- function(app_folder,
             col_levels <- levels(col_factor)
             col_colours <- generate_colours(length(col_levels), qualpalr_colorspace)
             if (is.null(col_colours)) {
+                existing_metadata$metadata[[mtd_col]] <- NULL
                 next
             }
             existing_metadata$metadata_unique[[mtd_col]] <- col_levels

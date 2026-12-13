@@ -2,55 +2,91 @@
 # Generator token: 10BE3573-1514-4C36-9D1C-5A225CD40393
 
 weighted_ecc_flat_cpp <- function(mb_list, weights, calculate_sim_matrix) {
-    .Call('_ClustAssess_weighted_ecc_flat_cpp', PACKAGE = 'ClustAssess', mb_list, weights, calculate_sim_matrix)
+    .Call(`_ClustAssess_weighted_ecc_flat_cpp`, mb_list, weights, calculate_sim_matrix)
 }
 
 weighted_ecc_flat_char_cpp <- function(mb_list, weights, calculate_sim_matrix) {
-    .Call('_ClustAssess_weighted_ecc_flat_char_cpp', PACKAGE = 'ClustAssess', mb_list, weights, calculate_sim_matrix)
+    .Call(`_ClustAssess_weighted_ecc_flat_char_cpp`, mb_list, weights, calculate_sim_matrix)
 }
 
 sim_matrix_flat_cpp <- function(mb_list) {
-    .Call('_ClustAssess_sim_matrix_flat_cpp', PACKAGE = 'ClustAssess', mb_list)
+    .Call(`_ClustAssess_sim_matrix_flat_cpp`, mb_list)
 }
 
 sim_matrix_flat_char_cpp <- function(mb_list) {
-    .Call('_ClustAssess_sim_matrix_flat_char_cpp', PACKAGE = 'ClustAssess', mb_list)
+    .Call(`_ClustAssess_sim_matrix_flat_char_cpp`, mb_list)
 }
 
 corrected_l1_mb_cpp <- function(mb1, mb2) {
-    .Call('_ClustAssess_corrected_l1_mb_cpp', PACKAGE = 'ClustAssess', mb1, mb2)
+    .Call(`_ClustAssess_corrected_l1_mb_cpp`, mb1, mb2)
 }
 
 myContTable <- function(a, b, minim_mb1, minim_mb2) {
-    .Call('_ClustAssess_myContTable', PACKAGE = 'ClustAssess', a, b, minim_mb1, minim_mb2)
+    .Call(`_ClustAssess_myContTable`, a, b, minim_mb1, minim_mb2)
 }
 
 disjointECS <- function(mb1, mb2) {
-    .Call('_ClustAssess_disjointECS', PACKAGE = 'ClustAssess', mb1, mb2)
+    .Call(`_ClustAssess_disjointECS`, mb1, mb2)
 }
 
 disjointECSaverage <- function(mb1, mb2) {
-    .Call('_ClustAssess_disjointECSaverage', PACKAGE = 'ClustAssess', mb1, mb2)
+    .Call(`_ClustAssess_disjointECSaverage`, mb1, mb2)
 }
 
 consensus_pac_init_cpp <- function(n_total, n_k, lower_lim, upper_lim) {
-    .Call('_ClustAssess_consensus_pac_init_cpp', PACKAGE = 'ClustAssess', n_total, n_k, lower_lim, upper_lim)
+    .Call(`_ClustAssess_consensus_pac_init_cpp`, n_total, n_k, lower_lim, upper_lim)
 }
 
 consensus_pac_step_cpp <- function(state_ptr, sampling_indices, cuts_matrix) {
-    .Call('_ClustAssess_consensus_pac_step_cpp', PACKAGE = 'ClustAssess', state_ptr, sampling_indices, cuts_matrix)
+    .Call(`_ClustAssess_consensus_pac_step_cpp`, state_ptr, sampling_indices, cuts_matrix)
 }
 
 calculate_pac_cpp <- function(indicator, connectivity, lower_lim, upper_lim) {
-    .Call('_ClustAssess_calculate_pac_cpp', PACKAGE = 'ClustAssess', indicator, connectivity, lower_lim, upper_lim)
+    .Call(`_ClustAssess_calculate_pac_cpp`, indicator, connectivity, lower_lim, upper_lim)
+}
+
+export_dir_lock_cpp <- function(dir_path) {
+    .Call(`_ClustAssess_export_dir_lock_cpp`, dir_path)
+}
+
+export_dir_unlock_cpp <- function(lock_ptr) {
+    invisible(.Call(`_ClustAssess_export_dir_unlock_cpp`, lock_ptr))
+}
+
+release_pinned_file_cpp <- function(pin_ptr) {
+    invisible(.Call(`_ClustAssess_release_pinned_file_cpp`, pin_ptr))
+}
+
+file_identity_cpp <- function(path) {
+    .Call(`_ClustAssess_file_identity_cpp`, path)
+}
+
+pin_file_cpp <- function(path, expected_id = NULL) {
+    .Call(`_ClustAssess_pin_file_cpp`, path, expected_id)
+}
+
+verify_hardlink_pin_cpp <- function(dst, expected_id, src_pin_ptr) {
+    .Call(`_ClustAssess_verify_hardlink_pin_cpp`, dst, expected_id, src_pin_ptr)
+}
+
+exclusive_copy_file_cpp <- function(src, dst) {
+    .Call(`_ClustAssess_exclusive_copy_file_cpp`, src, dst)
+}
+
+unlink_if_same_file_cpp <- function(path, expected_id, quarantine_dir = "", pin_ptr = NULL) {
+    .Call(`_ClustAssess_unlink_if_same_file_cpp`, path, expected_id, quarantine_dir, pin_ptr)
+}
+
+rmdir_if_empty_cpp <- function(dir_path) {
+    .Call(`_ClustAssess_rmdir_if_empty_cpp`, dir_path)
 }
 
 pruneSNN <- function(snnMatrix, prune = 0) {
-    .Call('_ClustAssess_pruneSNN', PACKAGE = 'ClustAssess', snnMatrix, prune)
+    .Call(`_ClustAssess_pruneSNN`, snnMatrix, prune)
 }
 
 computeSNN <- function(nnMatrix, k, prune = 0) {
-    .Call('_ClustAssess_computeSNN', PACKAGE = 'ClustAssess', nnMatrix, k, prune)
+    .Call(`_ClustAssess_computeSNN`, nnMatrix, k, prune)
 }
 
 #' Computes the NN adjacency matrix given the neighbours
@@ -64,22 +100,22 @@ computeSNN <- function(nnMatrix, k, prune = 0) {
 #'
 #' @return A list with the NN and SNN adjacency matrices.
 getNNmatrix <- function(nnRanked, k = -1L, start = 0L, prune = 0) {
-    .Call('_ClustAssess_getNNmatrix', PACKAGE = 'ClustAssess', nnRanked, k, start, prune)
+    .Call(`_ClustAssess_getNNmatrix`, nnRanked, k, start, prune)
 }
 
 highest_prune_param_cpp <- function(nn_matrix, n_neigh, return_matrix = TRUE, use_nn_target_comps = FALSE) {
-    .Call('_ClustAssess_highest_prune_param_cpp', PACKAGE = 'ClustAssess', nn_matrix, n_neigh, return_matrix, use_nn_target_comps)
+    .Call(`_ClustAssess_highest_prune_param_cpp`, nn_matrix, n_neigh, return_matrix, use_nn_target_comps)
 }
 
 nn_conn_comps_from_idx_cpp <- function(nn_idx, n_neigh_sequence) {
-    .Call('_ClustAssess_nn_conn_comps_from_idx_cpp', PACKAGE = 'ClustAssess', nn_idx, n_neigh_sequence)
+    .Call(`_ClustAssess_nn_conn_comps_from_idx_cpp`, nn_idx, n_neigh_sequence)
 }
 
 update_connectivity_cpp <- function(connectivity, sampling_indices, cluster_assignments) {
-    .Call('_ClustAssess_update_connectivity_cpp', PACKAGE = 'ClustAssess', connectivity, sampling_indices, cluster_assignments)
+    .Call(`_ClustAssess_update_connectivity_cpp`, connectivity, sampling_indices, cluster_assignments)
 }
 
 wilcox_test <- function(rank_values, n1, max_rank) {
-    .Call('_ClustAssess_wilcox_test', PACKAGE = 'ClustAssess', rank_values, n1, max_rank)
+    .Call(`_ClustAssess_wilcox_test`, rank_values, n1, max_rank)
 }
 

@@ -18,6 +18,9 @@ NumericMatrix update_connectivity_cpp(NumericMatrix connectivity,
     if (idx == NA_INTEGER || idx < 1 || idx > n_total) {
       stop("sampling_indices must be valid 1-based indices within [1, nrow(connectivity)].");
     }
+    if (cluster_assignments[i] == NA_INTEGER) {
+      stop("cluster_assignments must not contain missing (NA) values.");
+    }
   }
 
   for (int i_cell = 0; i_cell < (n_samples - 1); i_cell++) {

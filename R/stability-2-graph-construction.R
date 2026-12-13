@@ -30,6 +30,7 @@ get_nn_conn_comps_umap <- function(embedding,
                                    umap_arguments = list()) {
     ncores <- foreach::getDoParWorkers()
 
+    embedding <- as_umap_embedding_matrix(embedding)
     ncells <- nrow(embedding)
     umap_arguments <- process_umap_arguments(umap_arguments, ncells)
 
@@ -67,7 +68,7 @@ get_nn_conn_comps_umap <- function(embedding,
         .inorder = TRUE,
         .noexport = all_vars[!(all_vars %in% needed_vars)],
         .export = c("nn_conn_comps_from_idx", "nn_conn_comps_from_idx_cpp"),
-        .packages = worker_packages_if_installed("ClustAssess")
+        .packages = if (use_parallel) worker_packages_if_installed("ClustAssess") else character(0)
     ), {
         # perform the UMAP dimensionality reduction
         set.seed(seed)
@@ -177,17 +178,11 @@ get_nn_conn_comps <- function(embedding,
         stop("n_neigh_sequence parameter should be numeric")
     }
     if (length(n_neigh_sequence) == 0L ||
-        any(!is.finite(n_neigh_sequence) | n_neigh_sequence < 1 | n_neigh_sequence != floor(n_neigh_sequence))) {
+        any(!is.finite(n_neigh_sequence) | n_neigh_sequence < 1 | n_neigh_sequence != floor(n_neigh_sequence) | n_neigh_sequence > .Machine$integer.max)) {
         stop("n_neigh_sequence must contain positive integers")
     }
     # convert number of neighbours to sorted unique integers
     n_neigh_sequence <- sort(unique(as.integer(n_neigh_sequence)))
-
-    if (!is.numeric(n_repetitions) || length(n_repetitions) > 1) {
-        stop("n_repetitions parameter should be numeric")
-    }
-    # convert n_repetitions to integers
-    n_repetitions <- as.integer(n_repetitions)
 
     if (!is.matrix(embedding) && !inherits(embedding, "Matrix")) {
         stop("embedding parameter should be a matrix")
@@ -202,19 +197,8 @@ get_nn_conn_comps <- function(embedding,
     }
 
     # create a seed sequence if it's not provided
-    if (is.null(seed_sequence)) {
-        seed_sequence <- seq(
-            from = 1,
-            by = 100,
-            length.out = n_repetitions
-        )
-    } else {
-        if (!is.numeric(seed_sequence)) {
-            stop("seed_sequence parameter should be numeric")
-        }
-
-        seed_sequence <- as.integer(seed_sequence)
-    }
+    seed_sequence <- validate_seed_sequence(seed_sequence, n_repetitions)
+    n_repetitions <- length(seed_sequence)
 
     nn_comps_result <- get_nn_conn_comps_pca(
         embedding = embedding,
@@ -578,7 +562,12 @@ assess_nn_stability_pca <- function(embedding,
 
     nn2_res <- parallel_nn2_idx(embedding, max(n_neigh_sequence))
 
-    package_needed <- worker_packages_if_installed("ClustAssess")
+    workers_have_native <- if (ncores > 1L) workers_have_native_clustassess() else TRUE
+    package_needed <- if (ncores > 1L && workers_have_native) {
+        worker_packages_if_installed("ClustAssess")
+    } else {
+        character(0)
+    }
     if (length(intersect(clustering_arguments$algorithm, 4:5)) > 0) {
         package_needed <- c(package_needed, "leiden")
     }
@@ -751,6 +740,7 @@ assess_nn_stability_umap <- function(embedding,
         object_names <- "snn"
     }
 
+    embedding <- as_umap_embedding_matrix(embedding)
     ncells <- nrow(embedding)
     umap_arguments <- process_umap_arguments(umap_arguments, ncells)
     # The results are named by the number of neighbours: a repeated number is
@@ -791,7 +781,11 @@ assess_nn_stability_umap <- function(embedding,
     seed <- NA
     all_vars <- ls()
 
-    package_needed <- worker_packages_if_installed("ClustAssess")
+    package_needed <- if (use_parallel) {
+        worker_packages_if_installed("ClustAssess")
+    } else {
+        character(0)
+    }
     if (length(intersect(clustering_arguments$algorithm, 4:5)) > 0) {
         package_needed <- c(package_needed, "leiden")
     }
@@ -992,7 +986,7 @@ replay_umap_embedding <- function(embedding, umap_arguments, seed, rng_kind) {
         replay_args$seed <- seed
     }
     result <- do.call(uwot::umap, c(
-        list(X = embedding), replay_args
+        list(X = as_umap_embedding_matrix(embedding)), replay_args
     ))
     rownames(result) <- rownames(embedding)
     colnames(result) <- paste0("UMAP_", seq_len(ncol(result)))
@@ -1092,23 +1086,17 @@ assess_nn_stability <- function(embedding,
         stop("n_neigh_sequence parameter should be numeric")
     }
     if (length(n_neigh_sequence) == 0L ||
-        any(!is.finite(n_neigh_sequence) | n_neigh_sequence < 1 | n_neigh_sequence != floor(n_neigh_sequence))) {
+        any(!is.finite(n_neigh_sequence) | n_neigh_sequence < 1 | n_neigh_sequence != floor(n_neigh_sequence) | n_neigh_sequence > .Machine$integer.max)) {
         stop("n_neigh_sequence must contain positive integers")
     }
     # convert number of neighbours to sorted unique integers
     n_neigh_sequence <- sort(unique(as.integer(n_neigh_sequence)))
 
-    if (!is.numeric(n_repetitions) || length(n_repetitions) > 1) {
-        stop("n_repetitions parameter should be numeric")
-    }
-    # convert n_repetitions to integers
-    n_repetitions <- as.integer(n_repetitions)
-
-    if (!is.numeric(ecs_thresh) || length(ecs_thresh) > 1) {
+    if (!is.numeric(ecs_thresh) || length(ecs_thresh) != 1L || !is.finite(ecs_thresh)) {
         stop("ecs_thresh parameter should be numeric")
     }
 
-    if (!is.numeric(graph_type) || !(graph_type %in% 0:2)) {
+    if (!is.numeric(graph_type) || length(graph_type) != 1L || !(graph_type %in% 0:2)) {
         stop("graph_type should be a number between 0 and 2")
     }
 
@@ -1116,8 +1104,9 @@ assess_nn_stability <- function(embedding,
         stop("the embedding parameter should be a matrix")
     }
 
-    if (!is.numeric(clustering_algorithm) || length(clustering_algorithm) > 1 || !(clustering_algorithm %in% 1:7)) {
-        stop("algorithm should be a number between 1 and 7")
+    if (!is.numeric(clustering_algorithm) || length(clustering_algorithm) != 1L ||
+        !is.finite(clustering_algorithm) || !(clustering_algorithm %in% 1:7)) {
+        stop("algorithm should be a single number between 1 and 7")
     }
 
     if (!(graph_reduction_type %in% c("PCA", "UMAP"))) {
@@ -1153,20 +1142,8 @@ assess_nn_stability <- function(embedding,
     }
 
     # create a seed sequence if it's not provided
-    if (is.null(seed_sequence)) {
-        seed_sequence <- seq(
-            from = 1,
-            by = 100,
-            length.out = n_repetitions
-        )
-    } else {
-        if (!is.numeric(seed_sequence)) {
-            stop("seed_sequence parameter should be numeric")
-        }
-
-        seed_sequence <- as.integer(seed_sequence)
-        n_repetitions <- length(seed_sequence)
-    }
+    seed_sequence <- validate_seed_sequence(seed_sequence, n_repetitions)
+    n_repetitions <- length(seed_sequence)
 
     if (graph_reduction_type == "PCA") {
         return(assess_nn_stability_pca(

@@ -12,7 +12,14 @@ test_that("ECS is between 0 and 1", {
 })
 
 test_that("ECS produces expected output for known cases", {
-
+    # Identical partitions yield ECS = 1 for every element
+    expect_equal(element_sim_elscore(c(1, 1, 2, 2), c("a", "a", "b", "b")), rep(1, 4))
+    # One cluster vs all singletons: intersection = 1, max cluster size = 4 -> 1/4
+    expect_equal(element_sim_elscore(c(1, 1, 1, 1), c(1, 2, 3, 4)), rep(0.25, 4))
+    # Two halves vs swapped second pair: elements 1,2 have intersection 2/2=1;
+    # elements 3,4 vs singletons have 1/2
+    expect_equal(element_sim_elscore(c(1, 1, 2, 2), c(1, 1, 2, 3)), c(1, 1, 0.5, 0.5))
+    expect_equal(element_sim(c(1, 1, 2, 2), c(1, 1, 2, 3)), 0.75)
 })
 
 test_that("ECS provides same results for different types of inputs (character, factor, numeric etc)", {
@@ -46,13 +53,13 @@ test_that("`element_sim` produces the average of `element_sim_elscore`", {
 test_that("ECS produces consistent results with clusim", {
     testthat::skip_on_cran()
     testthat::skip_if(!requireNamespace("reticulate", quietly = TRUE), "Package `reticulate` not installed")
-    testthat::skip_if(!is.null(Sys.getenv("RETICULATE_PYTHON")), "Python environment not set")
+    testthat::skip_if(!nzchar(Sys.getenv("RETICULATE_PYTHON")), "Python environment not set")
     testthat::skip_if(
         !reticulate::py_module_available("clusim"),
         "Packages `clusim` not installed"
     )
 
-    csim <- import("clusim")
+    csim <- reticulate::import("clusim")
 
     set.seed(1234)
     for (i in seq_len(100)) {
@@ -73,22 +80,22 @@ test_that("ECS produces consistent results with clusim", {
 test_that("ECS produces consistent results with ClustAssessPy", {
     testthat::skip_on_cran()
     testthat::skip_if(!requireNamespace("reticulate", quietly = TRUE), "Package `reticulate` not installed")
-    testthat::skip_if(!is.null(Sys.getenv("RETICULATE_PYTHON")), "Python environment not set")
+    testthat::skip_if(!nzchar(Sys.getenv("RETICULATE_PYTHON")), "Python environment not set")
     testthat::skip_if(
         !(reticulate::py_module_available("numpy") &&
         reticulate::py_module_available("ClustAssessPy")),
         "Packages `numpy` and `ClustAssessPy` not installed"
     )
 
-    np <- import("numpy")
-    cpy <- import("ClustAssessPy")
+    np <- reticulate::import("numpy")
+    cpy <- reticulate::import("ClustAssessPy")
 
     set.seed(1234)
     for (i in seq_len(100)) {
         x <- sample.int(10, size = 100, replace = TRUE)
         y <- sample.int(10, size = 100, replace = TRUE)
         ecs1 <- element_sim_elscore(x, y)
-        ecs2 <- as.numeric(py_to_r(cpy$element_sim_elscore(np$array(x), np$array(y))))
+        ecs2 <- as.numeric(reticulate::py_to_r(cpy$element_sim_elscore(np$array(x), np$array(y))))
 
         expect_equal(ecs1, ecs2)
     }

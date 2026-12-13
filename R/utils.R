@@ -108,37 +108,40 @@ process_clustering_arguments <- function(clustering_arguments, clustering_method
         stop("num_iters (or n.iter/num_iter/n_iterations) must be a single positive 32-bit integer.", call. = FALSE)
     }
 
-    known_args <- c(
-        "verbose", "algorithm", "num_starts", "num_iters",
-        "modularity.fxn", "group.singletons", "temp.file.location", "edge.file.name",
-        "method", "leiden_method", "partition_type", "initial_membership",
-        "node_sizes", "edge_weights", "weights", "vertex_weights",
-        "objective_function", "beta", "resolution", "resolution_parameter", "random_seed"
-    )
+    reserved_args <- c("algorithm", "resolution", "resolution_parameter", "random_seed", "seed", "edge_weights")
     arg_names <- names(clustering_arguments)
-    if (length(arg_names) > 0L) {
-        if (any(!nzchar(arg_names))) {
-            stop("All elements of clustering_arguments must be named.", call. = FALSE)
-        }
-        unknown_args <- setdiff(arg_names, known_args)
-        if (length(unknown_args) > 0L) {
-            stop(
-                sprintf("Unknown clustering_arguments entry: %s.", paste(unknown_args, collapse = ", ")),
-                call. = FALSE
-            )
-        }
+    if (length(clustering_arguments) > 0L && (is.null(arg_names) || any(!nzchar(arg_names)))) {
+        stop("All elements of clustering_arguments must be named.", call. = FALSE)
     }
-
-    if (clustering_method == 6) {
-        if ("objective_function" %in% names(clustering_arguments)) {
+    if (length(arg_names) > 0L) {
+        bad_reserved <- intersect(arg_names, reserved_args)
+        if (length(bad_reserved) > 0L) {
             stop(
-                "clustering_arguments$objective_function is specific to clustering_algorithm = 7 ('Leiden_igraph'); for clustering_algorithm = 6 ('Leidenbase'), set 'partition_type' explicitly or run the backends separately.",
+                sprintf(
+                    "clustering_arguments entry '%s' is managed internally by ClustAssess; pass resolution/seed via top-level parameters or encode weights on the graph (or use 'weights' with clustering_algorithm = 7).",
+                    paste(bad_reserved, collapse = ", ")
+                ),
                 call. = FALSE
             )
         }
-        if ("weights" %in% names(clustering_arguments)) {
+
+        backend_allowed <- if (clustering_method %in% 1:3) {
+            c("verbose", "modularity.fxn", "group.singletons", "temp.file.location", "edge.file.name", "method", "leiden_method", "partition_type", "initial_membership", "node_sizes")
+        } else if (clustering_method %in% 4:5) {
+            c("verbose", "method", "leiden_method", "partition_type", "initial_membership", "node_sizes", "weights")
+        } else if (clustering_method == 6) {
+            c("verbose", "partition_type", "initial_membership", "node_sizes")
+        } else {
+            c("verbose", "objective_function", "beta", "initial_membership", "weights", "vertex_weights", "partition_type")
+        }
+        unsupported_args <- setdiff(arg_names, backend_allowed)
+        if (length(unsupported_args) > 0L) {
             stop(
-                "clustering_arguments$weights is not supported by clustering_algorithm = 6 ('Leidenbase'); encode weights on the input graph or run clustering_algorithm = 7 ('Leiden_igraph') separately.",
+                sprintf(
+                    "Unsupported clustering_arguments entry for clustering_algorithm = %s: %s.",
+                    as.character(clustering_method),
+                    paste(unsupported_args, collapse = ", ")
+                ),
                 call. = FALSE
             )
         }
@@ -146,10 +149,24 @@ process_clustering_arguments <- function(clustering_arguments, clustering_method
 
     if (clustering_method == 7 && "partition_type" %in% names(clustering_arguments)) {
         pt <- as.character(clustering_arguments$partition_type)
-        if (length(pt) == 1L && grepl("CPM", pt, ignore.case = TRUE) &&
-            !identical(clustering_arguments$objective_function, "CPM")) {
+        obj_fn <- if ("objective_function" %in% names(clustering_arguments)) {
+            as.character(clustering_arguments$objective_function)
+        } else {
+            "modularity"
+        }
+        valid_mod_pt <- c("RBConfigurationVertexPartition")
+        valid_cpm_pt <- c("CPMVertexPartition")
+        is_compatible <- length(pt) == 1L && (
+            (identical(obj_fn, "modularity") && pt %in% valid_mod_pt) ||
+            (identical(obj_fn, "CPM") && pt %in% valid_cpm_pt)
+        )
+        if (!is_compatible) {
             stop(
-                "partition_type specifies a CPM partition, which conflicts with clustering_algorithm = 7 default modularity objective. Set objective_function = 'CPM' or run backends separately.",
+                sprintf(
+                    "partition_type = '%s' is not compatible with clustering_algorithm = 7 ('Leiden_igraph', objective_function = '%s'). Use 'RBConfigurationVertexPartition' with 'modularity', 'CPMVertexPartition' with 'CPM', or run backends separately.",
+                    paste(pt, collapse = ","),
+                    paste(obj_fn, collapse = ",")
+                ),
                 call. = FALSE
             )
         }
@@ -195,12 +212,13 @@ get_clusters_from_clustassess_object <- function(clustassess_object,
                                                  clustering_method = NULL,
                                                  nclusters = NULL) {
 
+    reserved_top_names <- c("feature_stability", "feature_ordering", "colors", "cells")
     if (is.null(feature_type)) {
-        feature_type <- setdiff(names(clustassess_object), "feature_stability")[1]
+        feature_type <- setdiff(names(clustassess_object), reserved_top_names)[1]
     }
 
     if (!(feature_type %in% names(clustassess_object))) {
-        available_options <- paste(setdiff(names(clustassess_object), "feature_stability"), collapse = ", ")
+        available_options <- paste(setdiff(names(clustassess_object), reserved_top_names), collapse = ", ")
         stop(glue::glue("Feature type not found in clustassess object.\nAvailable options: {available_options}"))
     }
 
@@ -315,12 +333,10 @@ workers_have_native_clustassess <- function() {
     if (is.na(n_workers) || n_workers <= 1L) {
         return(TRUE)
     }
-    if (length(worker_packages_if_installed("ClustAssess")) > 0L) {
-        return(TRUE)
-    }
+    pkgs <- worker_packages_if_installed("ClustAssess")
     ok <- tryCatch(
         all(vapply(
-            foreach::foreach(i = seq_len(n_workers)) %dopar% {
+            foreach::foreach(i = seq_len(n_workers), .packages = pkgs) %dopar% {
                 is.loaded("_ClustAssess_getNNmatrix", PACKAGE = "ClustAssess")
             },
             isTRUE,
@@ -329,6 +345,51 @@ workers_have_native_clustassess <- function() {
         error = function(e) FALSE
     )
     isTRUE(ok)
+}
+
+sort_numeric_labels <- function(x) {
+    x_chr <- as.character(x)
+    if (length(x_chr) == 0L) {
+        return(x_chr)
+    }
+    nums <- suppressWarnings(as.numeric(x_chr))
+    if (all(is.finite(nums))) {
+        return(x_chr[order(nums, x_chr)])
+    }
+    stringr::str_sort(x_chr, numeric = TRUE)
+}
+
+format_unique_resolution_labels <- function(resolution) {
+    res_labels <- as.character(resolution)
+    if (anyDuplicated(res_labels)) {
+        res_labels <- sprintf("%.17g", resolution)
+        if (anyDuplicated(res_labels)) {
+            stop("Distinct resolution values collide even at full double precision formatting.", call. = FALSE)
+        }
+    }
+    res_labels
+}
+
+validate_positive_int_scalar <- function(val, name) {
+    if (!is.numeric(val) || length(val) != 1L || !is.finite(val) ||
+        val < 1 || val != floor(val) || val > .Machine$integer.max) {
+        stop(sprintf("%s parameter should be a positive 32-bit integer", name), call. = FALSE)
+    }
+    as.integer(val)
+}
+
+validate_seed_sequence <- function(seed_sequence, n_repetitions) {
+    if (is.null(seed_sequence)) {
+        n_reps <- validate_positive_int_scalar(n_repetitions, "n_repetitions")
+        return(seq(from = 1L, by = 100L, length.out = n_reps))
+    }
+    if (!is.numeric(seed_sequence) || length(seed_sequence) == 0L ||
+        any(!is.finite(seed_sequence)) ||
+        any(seed_sequence != floor(seed_sequence)) ||
+        any(seed_sequence < -.Machine$integer.max | seed_sequence > .Machine$integer.max)) {
+        stop("seed_sequence parameter should be a non-empty vector of finite 32-bit integers", call. = FALSE)
+    }
+    as.integer(seed_sequence)
 }
 
 #' @title Get the vector of colours from a palette
@@ -390,6 +451,15 @@ as_dgc_matrix <- function(x) {
         ),
         "CsparseMatrix"
     )
+}
+
+as_umap_embedding_matrix <- function(embedding) {
+    if (inherits(embedding, "Matrix")) {
+        emb <- as.matrix(embedding)
+        storage.mode(emb) <- "double"
+        return(emb)
+    }
+    embedding
 }
 
 read_sparse_matrix_from_app <- function(app_folder, nrows_chunk = 1000, refresh_interval = 1) {
@@ -460,6 +530,7 @@ with_nn2_idx_cache <- function(expr) {
 }
 
 parallel_nn2_idx <- function(embedding, k) {
+    embedding <- as_umap_embedding_matrix(embedding)
     use_cache <- isTRUE(.nn2_idx_cache$active) &&
         !(is_package_installed("SharedObject") && SharedObject::is.shared(embedding))
     if (use_cache) {
@@ -495,7 +566,7 @@ parallel_nn2_idx <- function(embedding, k) {
         chunks[[n_chunks]] <- c(chunks[[n_chunks]], (chunk_size * n_chunks + 1L):n_rows)
     }
 
-    use_shared <- is_package_installed("SharedObject")
+    use_shared <- is_package_installed("SharedObject") && !SharedObject::is.shared(embedding)
     shared_emb <- if (use_shared) SharedObject::share(embedding) else embedding
     on.exit({
         if (use_shared && exists("shared_emb", inherits = FALSE)) {
@@ -562,15 +633,23 @@ with_umap_conn_comps_capture <- function(expr) {
 require_optional_packages <- function(pkgs, feature = "This feature") {
     missing_pkgs <- pkgs[!vapply(pkgs, requireNamespace, logical(1), quietly = TRUE)]
     if (length(missing_pkgs) > 0L) {
-        bioc_pkgs <- c("rhdf5", "ComplexHeatmap", "DelayedMatrixStats", "DelayedArray", "monocle3", "SingleCellExperiment", "SummarizedExperiment")
+        bioc_pkgs <- c("rhdf5", "ComplexHeatmap", "DelayedMatrixStats", "DelayedArray", "SingleCellExperiment", "SummarizedExperiment")
+        special_hints <- c(
+            monocle3 = 'install.packages("monocle3", repos = c("https://blaserlab.r-universe.dev", getOption("repos")))',
+            SharedObject = 'remotes::install_github("Jiefei-Wang/SharedObject")'
+        )
+        missing_special <- intersect(missing_pkgs, names(special_hints))
         missing_bioc <- intersect(missing_pkgs, bioc_pkgs)
-        missing_cran <- setdiff(missing_pkgs, bioc_pkgs)
+        missing_cran <- setdiff(missing_pkgs, c(bioc_pkgs, names(special_hints)))
         hints <- character()
         if (length(missing_cran) > 0L) {
             hints <- c(hints, sprintf("install.packages(c(%s))", paste(sprintf('"%s"', missing_cran), collapse = ", ")))
         }
         if (length(missing_bioc) > 0L) {
             hints <- c(hints, sprintf("BiocManager::install(c(%s))", paste(sprintf('"%s"', missing_bioc), collapse = ", ")))
+        }
+        if (length(missing_special) > 0L) {
+            hints <- c(hints, unname(special_hints[missing_special]))
         }
         stop(
             sprintf(
@@ -583,6 +662,29 @@ require_optional_packages <- function(pkgs, feature = "This feature") {
         )
     }
     invisible(TRUE)
+}
+
+validate_feature_set_names <- function(nms, label = "feature-set names") {
+    if (is.null(nms) || !is.character(nms) || length(nms) == 0L ||
+        anyNA(nms) || any(!nzchar(trimws(nms))) || anyDuplicated(nms)) {
+        stop(sprintf("%s must be unique non-empty names.", label), call. = FALSE)
+    }
+    bad_path <- nms[grepl("[/\\\\]", nms) | nms %in% c(".", "..")]
+    if (length(bad_path) > 0L) {
+        stop(sprintf(
+            "%s cannot contain path separators ('/' or '\\') or be '.'/'..': %s.",
+            label, paste(bad_path, collapse = ", ")
+        ), call. = FALSE)
+    }
+    reserved_names <- c("feature_stability", "feature_ordering", "colors", "cells")
+    bad_reserved <- nms[trimws(nms) %in% reserved_names]
+    if (length(bad_reserved) > 0L) {
+        stop(sprintf(
+            "%s cannot use reserved HDF5/ClustAssess name(s): %s.",
+            label, paste(bad_reserved, collapse = ", ")
+        ), call. = FALSE)
+    }
+    invisible(nms)
 }
 
 validate_cell_ids <- function(cell_ids, label = "cell names") {
@@ -676,8 +778,43 @@ extract_clustassess_cell_order <- function(clustassess_object, expected_n_cells 
             }
         }
     }
+    if (!is.null(clustassess_object$feature_stability$by_steps)) {
+        for (ft in names(clustassess_object$feature_stability$by_steps)) {
+            by_step <- clustassess_object$feature_stability$by_steps[[ft]]
+            for (sz in names(by_step)) {
+                for (res_nm in names(by_step[[sz]])) {
+                    entry <- by_step[[sz]][[res_nm]]
+                    if (is.list(entry) && !is.null(entry$ecc)) {
+                        lbl <- sprintf("feature_stability$by_steps$%s$%s$%s$ecc", ft, sz, res_nm)
+                        check_dim_count(length(entry$ecc), lbl)
+                        check_named_cells(names(entry$ecc), lbl)
+                    }
+                    if (is.list(entry) && is.list(entry$most_frequent_partition) && !is.null(entry$most_frequent_partition$mb)) {
+                        lbl_mb <- sprintf("feature_stability$by_steps$%s$%s$%s$mb", ft, sz, res_nm)
+                        check_dim_count(length(entry$most_frequent_partition$mb), lbl_mb)
+                        check_named_cells(names(entry$most_frequent_partition$mb), lbl_mb)
+                    }
+                }
+            }
+        }
+    }
+    if (!is.null(clustassess_object$feature_stability$incremental)) {
+        for (ft in names(clustassess_object$feature_stability$incremental)) {
+            inc_list <- clustassess_object$feature_stability$incremental[[ft]]
+            for (step_pair in names(inc_list)) {
+                for (res_nm in names(inc_list[[step_pair]])) {
+                    inc_vec <- inc_list[[step_pair]][[res_nm]]
+                    if (!is.null(inc_vec)) {
+                        lbl <- sprintf("feature_stability$incremental$%s$%s$%s", ft, step_pair, res_nm)
+                        check_dim_count(length(inc_vec), lbl)
+                        check_named_cells(names(inc_vec), lbl)
+                    }
+                }
+            }
+        }
+    }
 
-    top_ftypes <- setdiff(names(clustassess_object), c("feature_stability", "feature_ordering", "colors"))
+    top_ftypes <- setdiff(names(clustassess_object), c("feature_stability", "feature_ordering", "colors", "cells"))
     for (ft in top_ftypes) {
         ft_obj <- clustassess_object[[ft]]
         if (!is.list(ft_obj)) {
@@ -765,10 +902,13 @@ extract_clustassess_cell_order <- function(clustassess_object, expected_n_cells 
 }
 
 save_rds_atomic <- function(object, path) {
-    tmp_path <- tempfile(pattern = paste0(".", basename(path), ".tmp."), tmpdir = dirname(path))
+    path <- path.expand(path)
+    dir_abs <- normalizePath(dirname(path), winslash = "/", mustWork = TRUE)
+    path <- file.path(dir_abs, basename(path))
+    tmp_path <- tempfile(pattern = paste0(".", basename(path), ".tmp."), tmpdir = dir_abs)
     on.exit({
         if (file.exists(tmp_path)) {
-            unlink(tmp_path)
+            unlink(tmp_path, expand = FALSE)
         }
     }, add = TRUE)
     saveRDS(object, tmp_path)

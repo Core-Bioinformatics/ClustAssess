@@ -75,7 +75,8 @@ tradeoffs and measurement requirements.
   `calculate_markers()` with `matrixStats::rowRanks(..., ties.method = "min")`,
   eliminated quadratic in-loop `rbind()` in `write_objects()` and
   `read_sparse_matrix_from_app()`, vectorized `stats::cutree()` across `k_min:k_max`
-  with an integer `indicator` matrix in `consensus_cluster()`, pre-split
+  in `consensus_cluster()`, used sparse `Matrix::Diagonal()` projections and
+  sparse transition matrices in overlapping and hierarchical ECS, pre-split
   clusters in `marker_overlap()`, and switched
   `get_expression_matrix_from_clustassess_app(..., use_all_genes = FALSE)` and
   the Shiny gene heatmap to selective/batched `rhdf5::h5read()` calls.
@@ -264,6 +265,62 @@ robustness" and these implementation effects:
   `automatic_stability_assessment()` `save_temp` checkpoints to atomic
   writes with explicit partial-checkpoint tagging and pre-save `"ClustAssess"`
   class assignment.
+- Fixed additional scientific, converter, Shiny, and parallel-worker bugs:
+  - `get_info_from_clustassess_app()` / `create_seurat_object_from_clustassess_app()`
+    now authoritatively overwrite pre-existing `stable_<k>_clusters` / `ecc_<k>`
+    metadata columns instead of retaining stale values or creating duplicate columns,
+    and verify `stability.h5` cell ordering consistently.
+  - `create_monocle_from_clustassess()` now aligns independently named membership
+    and ECC vectors by their own cell names; `create_monocle_default()` checks
+    for `monocle3` upfront with an accurate installation hint.
+  - Power-iteration PPR in overlapping/hierarchical ECS now uses a contraction-scaled
+    `L1` convergence bound `(alpha / (1 - alpha)) * ||p_{t+1} - p_t||_1 < 1e-8` on
+    a sparse transition matrix and warns/falls back to `prpack` on non-convergence.
+  - `merge_partitions()` drops zero-frequency records before merging so unobserved
+    partitions cannot become representatives or alter approximate-merge ECC.
+  - `marker_overlap()` aligns explicitly named `clustering1`/`clustering2` vectors,
+    handles `NA` labels safely, and validates `overlap_type` via `match.arg()`.
+  - Centralized strict `>` expression thresholding across Sandbox, Comparison, and
+    Feature Stability (and their download handlers) so default threshold `0` no
+    longer highlights unexpressed cells in Sandbox, and shared a single finite
+    masked color domain across continuous metadata plots, legends, and downloads.
+  - Unified PSOCK worker native-library probing (`workers_have_native_clustassess()`)
+    and self-contained worker environments (`baseenv()` parent) across Stages 1–3
+    and parallel ECS, with sequential fallback when workers cannot load `ClustAssess`.
+  - Tightened per-backend Leiden argument routing (rejecting reserved internal
+    arguments `edge_weights`/`resolution`/`resolution_parameter`/`random_seed`/`seed`
+    and incompatible `partition_type` values for algorithm 7), added Stage 3
+    adjacency-matrix square/cell-order validation and safe column alignment,
+    normalized `Matrix` (`dgCMatrix`/`dgeMatrix`) handling in `consensus_cluster()`,
+    `assess_feature_stability()`, `automatic_stability_assessment()`, and
+    `calculate_markers()`, and upgraded `write_objects()` / `write_shiny_app()`
+    rollback to `on.exit()` so R interrupts also clean up partial exports.
+  - Fixed mixed named/unnamed ECS comparison consistency, all-zero-height
+    rescaled dendrogram `0/0` NaN, large-height hierarchical `exp()` overflow
+    (via per-element log-sum-exp normalization), strict `alpha` bounds
+    (`[1e-6, 1)`), numeric sorting of decimal resolution axes (`0.05 < 0.1`,
+    `2 < 10`), duplicate Stage 1 resolution keys, `n_repetitions`/`seed_sequence`/`actual_npcs`
+    32-bit bounds (honoring `seed_sequence` overrides across all stages),
+    `add_metadata()` >500-category replacement cleanup, full-app 2D UMAP validation
+    across top configurations and `feature_stability$embedding_list`, feature-stage
+    ECC/membership cell-order validation, explicit sparse-zero dropping in
+    `leiden_graph()`, `Matrix` adjacency/embedding normalization across Seurat
+    clustering (`1:3`), `parallel_nn2_idx()`, `uwot::umap()`, HDF5 export, and
+    Seurat/Monocle converters, strict `RBConfigurationVertexPartition` compatibility
+    for algorithm 7 modularity, stale metadata cleanup for unavailable requested
+    `k` in Seurat/Monocle converters, unified constant-domain expansion in
+    `continuous_color_domain()`, single-stage directory-locked transactional
+    publication and SHA-256 content-verified quarantine rollback (native exclusive
+    `O_CREAT | O_EXCL` fallback, canonical tilde-expanded absolute paths,
+    non-recursive `rmdir` stage cleanup, literal `expand = FALSE` cleanup) across
+    `write_objects()`/`write_shiny_app()`, checkpoint non-overwrite
+    warning, reserved/duplicate/path-separator (`"cells"`, `"colors"`,
+    `"feature_ordering"`, `"feature_stability"`, `"/"`, `"\\"`, `"."`, `".."`)
+    and mismatched `features_sets`/`steps` / `n_top_configs` validation,
+    `parallel_nn2_idx()` already-shared guard,
+    `NA_INTEGER` guards in legacy C++ helpers, registered native routines
+    (`useDynLib(ClustAssess, .registration = TRUE)`), and re-enabled external
+    Python ECS parity checks when `RETICULATE_PYTHON` is set.
 - Fixed `parallel_nn2_idx()` when more workers are registered than rows in
   `embedding` by capping parallel chunks to `nrow(embedding)`.
 - Fixed `automatic_stability_assessment()` so `save_temp = FALSE` is respected

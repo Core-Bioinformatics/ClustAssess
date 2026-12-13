@@ -64,6 +64,14 @@ get_clusters_from_clustassess_app <- function(app_folder,
     }
 
     require_optional_packages("rhdf5", "get_clusters_from_clustassess_app()")
+    expr_path <- file.path(app_folder, "expression.h5")
+    if (file.exists(expr_path) && "cells" %in% rhdf5::h5ls(stab_path)$name) {
+        expr_cells <- as.character(rhdf5::h5read(expr_path, "cells"))
+        stab_cells <- as.character(rhdf5::h5read(stab_path, "cells"))
+        if (!identical(stab_cells, expr_cells)) {
+            stop("Cell ordering in stability.h5 does not match expression.h5.")
+        }
+    }
     available_configs <- rhdf5::h5read(stab_path, "feature_ordering/stable")
     available_ftypes <- names(available_configs)
 
@@ -220,21 +228,25 @@ get_info_from_clustassess_app <- function(app_folder,
     metadata_df <- align_cell_table(metadata_df, expr_cells, "metadata.rds")
 
     if (is.null(stable_n_clusters)) {
-        return(cbind(metadata_df, clusters_df))
+        for (col_name in colnames(clusters_df)) {
+            metadata_df[[col_name]] <- clusters_df[[col_name]]
+        }
+        return(metadata_df)
     }
 
     stable_n_clusters <- as.character(stable_n_clusters)
     present_k <- character(0)
     for (k in stable_n_clusters) {
         col_name <- paste0("stable_", k, "_clusters")
+        ecc_col_name <- paste0("ecc_", k)
         if (!(col_name %in% colnames(clusters_df))) {
+            metadata_df[[col_name]] <- NULL
+            metadata_df[[ecc_col_name]] <- NULL
             next
         }
         present_k <- c(present_k, k)
-        if (!(col_name %in% colnames(metadata_df))) {
-            metadata_df[[col_name]] <- clusters_df[[col_name]]
-            metadata_df[[paste0("ecc_", k)]] <- clusters_df[[paste0("ecc_", k)]]
-        }
+        metadata_df[[col_name]] <- clusters_df[[col_name]]
+        metadata_df[[ecc_col_name]] <- clusters_df[[ecc_col_name]]
     }
     if (length(unique(present_k)) != length(unique(stable_n_clusters))) {
         warning(paste0(
@@ -322,6 +334,7 @@ create_monocle_default <- function(normalized_expression_matrix,
                                    pca_embedding = NULL,
                                    umap_embedding = NULL,
                                    metadata_df = NULL) {
+    require_optional_packages("monocle3", "create_monocle_default()")
     if (is.null(count_matrix)) {
         count_matrix <- normalized_expression_matrix
     } else {
@@ -362,13 +375,13 @@ create_monocle_default <- function(normalized_expression_matrix,
     monocle_cds@assays@data$normalized_data <- normalized_expression_matrix
 
     if (!is.null(pca_embedding)) {
-        pca_embedding <- align_cell_table(pca_embedding, cell_names, "pca_embedding")
+        pca_embedding <- as_umap_embedding_matrix(align_cell_table(pca_embedding, cell_names, "pca_embedding"))
         colnames(pca_embedding) <- paste0("PC_", seq_len(ncol(pca_embedding)))
         monocle_cds@int_colData$reducedDims$PCA <- pca_embedding
     }
 
     if (!is.null(umap_embedding)) {
-        umap_embedding <- align_cell_table(umap_embedding, cell_names, "umap_embedding")
+        umap_embedding <- as_umap_embedding_matrix(align_cell_table(umap_embedding, cell_names, "umap_embedding"))
         colnames(umap_embedding) <- paste0("UMAP_", seq_len(ncol(umap_embedding)))
         monocle_cds@int_colData$reducedDims$UMAP <- umap_embedding
     } else {
@@ -496,11 +509,13 @@ create_monocle_from_clustassess <- function(normalized_expression_matrix,
     gc()
     available_n_clusters <- names(clustassess_object$clustering_stability$split_by_k[[stable_clustering_method]])
 
+    unavailable_k <- character(0)
     if (is.null(stable_n_clusters)) {
         stable_n_clusters <- available_n_clusters
     } else {
         stable_n_clusters <- as.character(stable_n_clusters)
         which_present <- which(available_n_clusters %in% stable_n_clusters)
+        unavailable_k <- setdiff(unique(stable_n_clusters), available_n_clusters)
 
         if (length(which_present) != length(unique(stable_n_clusters))) {
             warning(paste0("Only the n clusters of ", paste(available_n_clusters[which_present], collapse = " "), " are obtained for the provided configuration."))
@@ -519,6 +534,10 @@ create_monocle_from_clustassess <- function(normalized_expression_matrix,
         metadata_values[which(metadata_values == "sample_name")] <- "sample_names"
         colnames(metadata_df) <- metadata_values
         metadata_df <- align_cell_table(metadata_df, cell_names, "metadata_df")
+        for (k_miss in unavailable_k) {
+            metadata_df[[paste0("stable_", k_miss, "_clusters")]] <- NULL
+            metadata_df[[paste0("ecc_", k_miss)]] <- NULL
+        }
     }
 
     ca_perm <- seq_along(cell_names)
@@ -550,14 +569,29 @@ create_monocle_from_clustassess <- function(normalized_expression_matrix,
         NULL
     }
 
+    align_named_cell_vector <- function(vec, expected_cells, fallback_perm, label) {
+        if (length(vec) != length(expected_cells)) {
+            stop(paste0(label, " length must match ncol(normalized_expression_matrix)."))
+        }
+        vec_names <- names(vec)
+        if (!is.null(vec_names)) {
+            validate_cell_ids(vec_names, paste0(label, " names"))
+            idx <- match(expected_cells, vec_names)
+            if (anyNA(idx)) {
+                stop(paste0(label, " names do not match normalized_expression_matrix colnames."))
+            }
+            return(vec[idx])
+        }
+        vec[fallback_perm]
+    }
+
     for (k in stable_n_clusters) {
         mb_vec <- clustassess_object$clustering_stability$split_by_k[[stable_clustering_method]][[k]]$partitions[[1]]$mb
         ecc_vec <- clustassess_object$clustering_stability$split_by_k[[stable_clustering_method]][[k]]$ecc
-        if (length(mb_vec) != length(cell_names) || length(ecc_vec) != length(cell_names)) {
-            stop("Cluster membership and ECC lengths must match ncol(normalized_expression_matrix).")
-        }
-        metadata_df[[paste0("stable_", k, "_clusters")]] <- factor(mb_vec[ca_perm])
-        metadata_df[[paste0("ecc_", k)]] <- ecc_vec[ca_perm]
+        mb_aligned <- align_named_cell_vector(mb_vec, cell_names, ca_perm, paste0("stable_", k, "_clusters"))
+        ecc_aligned <- align_named_cell_vector(ecc_vec, cell_names, ca_perm, paste0("ecc_", k))
+        metadata_df[[paste0("stable_", k, "_clusters")]] <- factor(mb_aligned)
+        metadata_df[[paste0("ecc_", k)]] <- ecc_aligned
     }
 
     return(create_monocle_default(
@@ -661,11 +695,13 @@ create_monocle_from_clustassess_app <- function(app_folder,
         stop(paste0("The provided stable_clustering_method: ", stable_clustering_method, " is not available in the app."))
     })
 
+    unavailable_k <- character(0)
     if (is.null(stable_n_clusters)) {
         stable_n_clusters <- available_n_clusters
     } else {
         stable_n_clusters <- as.character(stable_n_clusters)
         which_present <- which(available_n_clusters %in% stable_n_clusters)
+        unavailable_k <- setdiff(unique(stable_n_clusters), available_n_clusters)
 
         if (length(which_present) != length(unique(stable_n_clusters))) {
             warning(paste0("Only the n clusters of ", paste(available_n_clusters[which_present], collapse = " "), " are obtained for the provided configuration."))
@@ -677,6 +713,10 @@ create_monocle_from_clustassess_app <- function(app_folder,
     metadata_values <- colnames(metadata_df)
     metadata_values[which(metadata_values == "sample_name")] <- "sample_names"
     colnames(metadata_df) <- metadata_values
+    for (k_miss in unavailable_k) {
+        metadata_df[[paste0("stable_", k_miss, "_clusters")]] <- NULL
+        metadata_df[[paste0("ecc_", k_miss)]] <- NULL
+    }
 
     for (k in stable_n_clusters) {
         metadata_df[[paste0("stable_", k, "_clusters")]] <- factor(as.integer(rhdf5::h5read(stab_path, paste0(cl_mb_prefix, "/", k))))
@@ -795,7 +835,7 @@ create_seurat_object_default <- function(normalized_expression_matrix,
     seurat_obj <- Seurat::FindVariableFeatures(seurat_obj, selection.method = "vst", nfeatures = 2000, verbose = verbose)
 
     if (!is.null(pca_embedding)) {
-        pca_embedding <- align_cell_table(pca_embedding, cell_names, "pca_embedding")
+        pca_embedding <- as_umap_embedding_matrix(align_cell_table(pca_embedding, cell_names, "pca_embedding"))
         rownames(pca_embedding) <- colnames(seurat_obj)
         colnames(pca_embedding) <- paste0("PC_", seq_len(ncol(pca_embedding)))
         seurat_obj$pca <- SeuratObject::CreateDimReducObject(
@@ -811,7 +851,7 @@ create_seurat_object_default <- function(normalized_expression_matrix,
     }
 
     if (!is.null(umap_embedding)) {
-        umap_embedding <- align_cell_table(umap_embedding, cell_names, "umap_embedding")
+        umap_embedding <- as_umap_embedding_matrix(align_cell_table(umap_embedding, cell_names, "umap_embedding"))
         rownames(umap_embedding) <- colnames(seurat_obj)
         colnames(umap_embedding) <- paste0("UMAP_", seq_len(ncol(umap_embedding)))
         seurat_obj$umap <- SeuratObject::CreateDimReducObject(

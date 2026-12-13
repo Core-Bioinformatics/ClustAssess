@@ -55,7 +55,7 @@ automatic_stability_assessment(
 and the cells on the columns.}
 
 \item{n_repetitions}{The number of repetitions of applying the pipeline with
-different seeds; ignored if seed_sequence is provided by the user. Defaults to \code{100}.}
+different seeds; ignored if \code{seed_sequence} is provided by the user.}
 
 \item{n_neigh_sequence}{A sequence of the number of nearest neighbours.}
 
@@ -159,13 +159,14 @@ nearest-neighbor index inside returned graph-stability objects. This matrix
 belongs to the winning PCA or UMAP representation. Defaults to \code{TRUE}.}
 }
 \value{
-A list having two fields:
+A list with class \code{"ClustAssess"} containing:
 \itemize{
-\item all - a list that contains, for each clustering method and each resolution
-value, the EC consistency between the partitions obtained by changing the seed
-\item filtered - similar to \code{all}, but for each configuration, we determine the
-number of clusters that appears the most and use only the partitions with this
-size
+\item \code{feature_stability} - dimensionality-reduction stability summaries (\code{by_steps},
+\code{incremental}, and \code{embedding_list}) across feature sets and subset sizes.
+\item One named entry per feature set in \code{features_sets}, containing the top
+\code{n_top_configs} selected feature-size configurations (each with \code{pca}, \code{umap}
+when \code{compute_umap_embeddings = TRUE}, \code{stable_config}, \code{nn_conn_comps},
+\code{nn_stability}, \code{adj_matrix}, and \code{clustering_stability}) plus \code{feature_list}.
 }
 }
 \description{
@@ -193,6 +194,11 @@ This representative-graph rule is a workflow policy, not a claim that the
 chosen embedding is uniquely optimal. The \code{feature_stability$embedding_list}
 entries remain the original feature-stage plotting embeddings; only the
 selected configuration's \code{umap} is replaced by a winning graph's embedding.
+
+Native C Leiden (\code{clustering_algorithm = 7}, \code{"Leiden_igraph"}) restores the
+caller's \code{.Random.seed} after each clustering call, whereas \code{leidenbase}
+(\code{clustering_algorithm = 6}) retains its legacy seeded behavior across multi-start
+draws; both backends produce deterministic results for fixed seeds.
 }
 \examples{
 \dontrun{

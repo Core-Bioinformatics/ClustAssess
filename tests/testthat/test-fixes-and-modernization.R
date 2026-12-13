@@ -549,7 +549,8 @@ test_that("single-step and mixed-step configs work across write_objects, app rea
             by_steps = list(
                 var = list("10" = list("0.5" = list(ecc = ecc2)))
             ),
-            incremental = list(var = list())
+            incremental = list(var = list()),
+            embedding_list = list(var = list("10" = umap))
         ),
         var = list(
             "10" = list(
@@ -1065,7 +1066,7 @@ test_that("melt_matrix, melt_named_list, and require_optional_packages behave cl
 })
 
 
-test_that("P0.1-P0.3: canonical cell alignment holds across custom matrix_processing, write_objects, and Monocle", {
+test_that("Canonical cell alignment holds across custom matrix_processing, write_objects, and Monocle", {
     skip_if_not_installed("rhdf5")
     set.seed(1201)
     n_genes <- 16L
@@ -1151,7 +1152,7 @@ test_that("P0.1-P0.3: canonical cell alignment holds across custom matrix_proces
     }
 })
 
-test_that("P0.4-P0.5 & P1.1-P1.2: Shiny atomic confirmation, reactive invalidation, Sandbox same-k, and NA JSI marginals", {
+test_that("Shiny atomic confirmation, reactive invalidation, Sandbox same-k, and NA JSI marginals hold", {
     skip_if_not_installed("shiny")
     skip_if_not_installed("shinyjs")
     skip_if_not_installed("shinyWidgets")
@@ -1391,7 +1392,7 @@ test_that("P0.4-P0.5 & P1.1-P1.2: Shiny atomic confirmation, reactive invalidati
     })
 })
 
-test_that("P1.3-P1.4 & P1.10: native Leiden graph equivalence, argument validation, and empty/duplicate resolution grids", {
+test_that("Native Leiden graph equivalence, argument validation, and empty/duplicate resolution grids work", {
     # P1.3: Matrix input and equivalent weighted directed igraph produce identical native Leiden memberships
     set.seed(1)
     bin_mat <- matrix(sample(c(0, 1), 36, replace = TRUE), nrow = 6)
@@ -1442,7 +1443,7 @@ test_that("P1.3-P1.4 & P1.10: native Leiden graph equivalence, argument validati
     expect_error(assess_clustering_stability(sym_sp, resolution = 0.5, n_repetitions = 0, clustering_algorithm = 7, verbose = FALSE), "n_repetitions")
 })
 
-test_that("P1.5-P1.9, P1.11, P1.13-P1.14, P2.1-P2.3, P2.6, P2.9, P2.11 adversarial hardening", {
+test_that("Exporter rollback, Seurat v5 validation, close resolutions, marker alignment, and PAC guards hold", {
     skip_if_not_installed("rhdf5")
 
     # P1.5 & P1.6: fractional chunk_size rejected; failed write_objects leaves zero partial files so retry succeeds
@@ -1654,7 +1655,7 @@ test_that("P1.5-P1.9, P1.11, P1.13-P1.14, P2.1-P2.3, P2.6, P2.9, P2.11 adversari
 })
 
 
-test_that("Review #3 remediation: positional metadata, app Monocle, light-app UMAP, PSOCK fallback, finalization, Leiden routing, ngCMatrix PAC, and P2 guards", {
+test_that("Positional metadata, app Monocle, light-app UMAP, PSOCK fallback, finalization, Leiden routing, ngCMatrix PAC, and input guards", {
     skip_if_not_installed("rhdf5")
     set.seed(1212)
 
@@ -1847,20 +1848,23 @@ test_that("Review #3 remediation: positional metadata, app Monocle, light-app UM
         stats::median(v)
     }
     local({
-        orig_rename <- base::file.rename
+        orig_link <- base::file.link
+        orig_copy <- ClustAssess:::exclusive_copy_file_cpp
         testthat::local_mocked_bindings(
-            file.rename = function(from, to) {
+            file.link = function(from, to) {
                 if (identical(basename(to), "app.R")) return(FALSE)
-                orig_rename(from, to)
-            },
-            file.copy = function(from, to, ...) {
-                if (identical(basename(to), "app.R")) {
-                    writeLines("# partial", to)
-                    return(FALSE)
-                }
-                base::file.copy(from, to, ...)
+                orig_link(from, to)
             },
             .package = "base"
+        )
+        testthat::local_mocked_bindings(
+            exclusive_copy_file_cpp = function(src, dst) {
+                if (identical(basename(dst), "app.R")) {
+                    return(list(status = "error", message = "simulated failure"))
+                }
+                orig_copy(src, dst)
+            },
+            .package = "ClustAssess"
         )
         expect_error(
             suppressMessages(capture.output(write_shiny_app(
@@ -1896,9 +1900,9 @@ test_that("Review #3 remediation: positional metadata, app Monocle, light-app UM
     expect_error(ClustAssess:::extract_clustassess_cell_order(ca_bad_adj, expected_n_cells = n_cells), "Inconsistent cell ordering")
 
     # 6. R3-P1.5: Unknown arg typo rejected; mixed c(6, 7) with objective_function/weights gives clear incompatibility error
-    expect_error(ClustAssess:::process_clustering_arguments(list(objective_functon = "CPM"), 7), "Unknown clustering_arguments")
-    expect_error(ClustAssess:::process_clustering_arguments(list(objective_function = "CPM"), 6), "specific to clustering_algorithm = 7")
-    expect_error(ClustAssess:::process_clustering_arguments(list(weights = NA), 6), "not supported by clustering_algorithm = 6")
+    expect_error(ClustAssess:::process_clustering_arguments(list(objective_functon = "CPM"), 7), "Unsupported clustering_arguments")
+    expect_error(ClustAssess:::process_clustering_arguments(list(objective_function = "CPM"), 6), "Unsupported clustering_arguments")
+    expect_error(ClustAssess:::process_clustering_arguments(list(weights = NA), 6), "Unsupported clustering_arguments")
 
     # 7. R3-P1.6: Sparse pattern matrices (ngCMatrix & ngRMatrix) work in consensus_cluster and match dense
     m_ngc <- Matrix::sparseMatrix(i = 1:7, j = c(1:6, 3))
@@ -1939,4 +1943,1622 @@ test_that("Review #3 remediation: positional metadata, app Monocle, light-app UM
     expect_false("col1" %in% names(mtd_after$metadata_unique))
     expect_false("col1" %in% names(mtd_after$metadata_colors))
     expect_equal(mtd_after$metadata$col1, as.numeric(11:44))
+})
+
+test_that("ECS power-iteration, zero-freq merging, converter alignment, Shiny thresholds, Leiden routing, and PSOCK fallback hold", {
+    # P0.3: Power-iteration ECS matches analytical PageRank across alpha up to 0.9999
+    M <- rbind(c(0.99996, 0.00004), c(0.00004, 0.99996))
+    N <- diag(2)
+    exact_ppr_mat <- function(B, alpha) {
+        rs <- rowSums(B)
+        cs <- colSums(B)
+        W <- (B / rs) %*% t(sweep(B, 2, cs, "/"))
+        (1 - alpha) * solve(diag(nrow(B)) - alpha * W)
+    }
+    for (a in c(0.9, 0.99, 0.999)) {
+        P1 <- exact_ppr_mat(M, a)
+        P2 <- exact_ppr_mat(N, a)
+        expected <- mean(1 - rowSums(abs(P1 - P2)) / (2 * a))
+        got <- suppressWarnings(element_sim(M, N, alpha = a, ppr_implementation_cl1 = "power_iteration", ppr_implementation_cl2 = "power_iteration"))
+        expect_equal(got, expected, tolerance = 1e-6)
+    }
+    P1_hi <- exact_ppr_mat(M, 0.9999)
+    P2_hi <- exact_ppr_mat(N, 0.9999)
+    expected_hi <- mean(1 - rowSums(abs(P1_hi - P2_hi)) / (2 * 0.9999))
+    suppressWarnings(expect_warning(
+        got_hi <- element_sim(M, N, alpha = 0.9999, ppr_implementation_cl1 = "power_iteration", ppr_implementation_cl2 = "power_iteration"),
+        "did not converge"
+    ))
+    expect_equal(got_hi, expected_hi, tolerance = 1e-6)
+
+    # P0.4: Zero-frequency partitions are dropped before approximate/exact merge
+    A <- c(rep(1, 5), rep(2, 5))
+    B <- c(rep(1, 4), rep(2, 6))
+    C <- rep(1:2, 5)
+    m_with_zero <- merge_partitions(
+        list(list(mb = A, freq = 3), list(mb = B, freq = 0), list(mb = C, freq = 2)),
+        ecs_thresh = 0.75
+    )
+    m_without_zero <- merge_partitions(
+        list(list(mb = A, freq = 3), list(mb = C, freq = 2)),
+        ecs_thresh = 0.75
+    )
+    expect_equal(m_with_zero$ecc, m_without_zero$ecc)
+    expect_equal(m_with_zero$partitions[[1]]$mb, m_without_zero$partitions[[1]]$mb)
+    expect_equal(vapply(m_with_zero$partitions, `[[`, numeric(1), "freq"), c(3, 2))
+    # Distinct partitions with c(0, 1) cleanly leave the single observed partition
+    m_zero_one <- merge_partitions(list(list(mb = A, freq = 0), list(mb = C, freq = 1)), ecs_thresh = 1)
+    expect_equal(length(m_zero_one$partitions), 1L)
+    expect_equal(m_zero_one$partitions[[1]]$mb, C)
+    expect_equal(m_zero_one$ecc, rep(1, 10))
+
+    # P0.5: marker_overlap aligns named vectors, handles NAs, rejects invalid overlap_type
+    x_cl <- c(a = 1, b = 1, c = 2, d = 2)
+    mk <- data.frame(cluster = 1:2, gene = c("G1", "G2"), avg_log2FC = 1, p_val = 0.01)
+    expect_equal(unname(marker_overlap(mk, mk, x_cl, rev(x_cl))), rep(1, 4))
+    expect_equal(names(marker_overlap(mk, mk, x_cl, rev(x_cl))), names(x_cl))
+    expect_equal(unname(marker_overlap(mk, mk, c(1, 2, NA), c(1, 2, 1))), c(1, 1, 0))
+    expect_error(marker_overlap(mk, mk, x_cl, x_cl, overlap_type = "Jaccard"), "should be one of")
+
+    # P0.6: Centralized strict '>' expression thresholding (threshold = 0 excludes unexpressed cells)
+    em <- rbind(
+        g1 = c(0, 0, 1.5, 2.0),
+        g2 = c(0, 1.0, 0, 2.5)
+    )
+    expect_identical(ClustAssess:::threshold_expression_values(em, 0, 2L), c(FALSE, FALSE, FALSE, TRUE))
+    expect_identical(ClustAssess:::threshold_expression_values(em[1, , drop = FALSE], 1.5, 1L), c(FALSE, FALSE, FALSE, TRUE))
+    expect_identical(ClustAssess:::threshold_expression_values(em[1, , drop = FALSE], 0, 1L), em[1, , drop = FALSE])
+
+    # P0.7: Continuous color domain & only_legend_plot ignore excluded cells and NAs safely
+    vals_full <- c(0, 0.5, 1, 100, NA_real_)
+    mask_sub <- c(TRUE, TRUE, TRUE, FALSE, FALSE)
+    expect_equal(ClustAssess:::continuous_color_domain(vals_full[mask_sub]), c(0, 1))
+    expect_equal(ClustAssess:::continuous_color_domain(c(NA_real_, Inf, -Inf)), c(0, 1))
+    tmp_pdf <- tempfile(fileext = ".pdf")
+    on.exit(unlink(tmp_pdf), add = TRUE)
+    grDevices::pdf(tmp_pdf, width = 4, height = 2)
+    expect_no_error(ClustAssess:::only_legend_plot(NULL, NULL, vals_full[mask_sub], plt_width = 288))
+    expect_no_error(ClustAssess:::only_legend_plot(NULL, NULL, c(0, 1, NA_real_), plt_width = 288))
+    grDevices::dev.off()
+
+    # P1.2: Leiden argument routing rejects reserved args & incompatible partition_type
+    expect_error(ClustAssess:::process_clustering_arguments(list(edge_weights = c(1, 1)), 6), "managed internally")
+    expect_error(ClustAssess:::process_clustering_arguments(list(edge_weights = c(1, 1)), 7), "managed internally")
+    expect_error(ClustAssess:::process_clustering_arguments(list(resolution = 0.5), 7), "managed internally")
+    expect_error(ClustAssess:::process_clustering_arguments(list(partition_type = "SurpriseVertexPartition"), 7), "not compatible")
+    expect_error(ClustAssess:::process_clustering_arguments(list(partition_type = "RBERVertexPartition"), 7), "not compatible")
+    expect_no_error(ClustAssess:::process_clustering_arguments(list(partition_type = "RBConfigurationVertexPartition"), 7))
+    expect_no_error(ClustAssess:::process_clustering_arguments(list(partition_type = "CPMVertexPartition", objective_function = "CPM"), 7))
+
+    # P1.3: Stage 3 aligns adjacency matrix with reordered columns and rejects mismatched IDs / non-square
+    A8 <- matrix(0, 8, 8)
+    A8[1:4, 1:4] <- 1
+    A8[5:8, 5:8] <- 1
+    diag(A8) <- 0
+    c8 <- paste0("cell_", 1:8)
+    dimnames(A8) <- list(c8, c8)
+    perm8 <- c(1, 5, 6, 2, 3, 7, 8, 4)
+    A8_perm <- A8[, perm8, drop = FALSE]
+    res_canon <- assess_clustering_stability(A8, resolution = 0.5, n_repetitions = 2, clustering_algorithm = 7, verbose = FALSE)
+    res_perm <- assess_clustering_stability(A8_perm, resolution = 0.5, n_repetitions = 2, clustering_algorithm = 7, verbose = FALSE)
+    mb_canon <- res_canon$split_by_resolution$Leiden_igraph[["0.5"]]$clusters[[1]]$partitions[[1]]$mb
+    mb_perm <- res_perm$split_by_resolution$Leiden_igraph[["0.5"]]$clusters[[1]]$partitions[[1]]$mb
+    expect_equal(element_sim(mb_canon, mb_perm), 1)
+    A8_bad <- A8
+    colnames(A8_bad)[1] <- "other_cell"
+    expect_error(assess_clustering_stability(A8_bad, resolution = 0.5, n_repetitions = 1, clustering_algorithm = 7, verbose = FALSE), "same cell identifiers")
+    expect_error(assess_clustering_stability(A8[1:6, ], resolution = 0.5, n_repetitions = 1, clustering_algorithm = 7, verbose = FALSE), "square matrix")
+
+    # P1.4: Matrix classes (dgCMatrix Pearson PAC; dgeMatrix in Stage 1 and calculate_markers)
+    set.seed(12)
+    dense_x <- matrix(rnorm(20 * 8), nrow = 20, ncol = 8)
+    sp_x <- Matrix::Matrix(dense_x, sparse = TRUE)
+    dge_x <- methods::as(methods::as(methods::as(dense_x, "dMatrix"), "generalMatrix"), "unpackedMatrix")
+    set.seed(99)
+    p_dense <- consensus_cluster(dense_x, k_min = 2, k_max = 3, n_reps = 3, dist_method = "pearson", verbose = FALSE)
+    set.seed(99)
+    p_sp <- consensus_cluster(sp_x, k_min = 2, k_max = 3, n_reps = 3, dist_method = "pearson", verbose = FALSE)
+    set.seed(99)
+    p_dge <- consensus_cluster(dge_x, k_min = 2, k_max = 3, n_reps = 3, dist_method = "pearson", verbose = FALSE)
+    expect_equal(p_sp$pac, p_dense$pac, tolerance = 1e-12)
+    expect_equal(p_dge$pac, p_dense$pac, tolerance = 1e-12)
+    expect_error(consensus_cluster(1:10, verbose = FALSE), "2D matrix")
+
+    dimnames(dge_x) <- list(paste0("g", 1:20), paste0("c", 1:8))
+    dge_feat <- matrix(abs(rnorm(12 * 16)) + 0.1, nrow = 12, ncol = 16, dimnames = list(paste0("g", 1:12), paste0("c", 1:16)))
+    dge_feat_mat <- methods::as(methods::as(methods::as(dge_feat, "dMatrix"), "generalMatrix"), "unpackedMatrix")
+    fs_dge <- assess_feature_stability(
+        data_matrix = dge_feat_mat, feature_set = rownames(dge_feat), steps = 8,
+        feature_type = "all", resolution = 0.5, n_repetitions = 2, clustering_algorithm = 7,
+        compute_umap_embeddings = FALSE, verbose = FALSE
+    )
+    expect_true("8" %in% names(fs_dge$by_steps$all))
+    mk_dge <- calculate_markers(dge_feat_mat, cells1 = paste0("c", 1:8), cells2 = paste0("c", 9:16), min_pct_threshold = 0, logfc_threshold = 0)
+    expect_true(is.data.frame(mk_dge))
+
+    # P1.5: Interrupt during launcher construction cleans up newly created export files so retry succeeds
+    if (requireNamespace("rhdf5", quietly = TRUE)) {
+        expr_int <- matrix(abs(rnorm(10 * 12)) + 0.1, 10, 12, dimnames = list(paste0("g", 1:10), paste0("c", 1:12)))
+        mtd_int <- data.frame(grp = factor(rep(c("a", "b"), each = 6)), row.names = colnames(expr_int))
+        dir_int <- tempfile("r3_interrupt_")
+        dir.create(dir_int)
+        on.exit(unlink(dir_int, recursive = TRUE), add = TRUE)
+        trace(
+            base::writeLines,
+            tracer = quote(signalCondition(structure(list(message = "simulated interrupt"), class = c("interrupt", "condition")))),
+            print = FALSE
+        )
+        interrupted <- FALSE
+        tryCatch(
+            suppressMessages(capture.output(
+                write_shiny_app(expr_int, metadata = mtd_int, clustassess_object = NULL, project_folder = dir_int, prompt_feature_choice = FALSE)
+            )),
+            interrupt = function(e) { interrupted <<- TRUE }
+        )
+        untrace(base::writeLines)
+        expect_true(interrupted)
+        expect_false(file.exists(file.path(dir_int, "expression.h5")))
+        expect_false(file.exists(file.path(dir_int, "metadata.rds")))
+        expect_false(file.exists(file.path(dir_int, "app.R")))
+        # Immediate retry into same directory succeeds cleanly
+        suppressMessages(capture.output(
+            write_shiny_app(expr_int, metadata = mtd_int, clustassess_object = NULL, project_folder = dir_int, prompt_feature_choice = FALSE)
+        ))
+        expect_true(file.exists(file.path(dir_int, "app.R")))
+    }
+
+    # P0.1 & P2 full-app tests (stale Seurat app metadata collision, 1D UMAP rejection, >500-cat add_metadata cleanup)
+    if (requireNamespace("rhdf5", quietly = TRUE)) {
+        set.seed(123)
+        expr_app <- matrix(abs(rnorm(20 * 24)) + 0.2, 20, 24, dimnames = list(paste0("g", 1:20), paste0("c", 1:24)))
+        ca_app <- suppressWarnings(automatic_stability_assessment(
+            expression_matrix = expr_app,
+            n_repetitions = 2,
+            seed_sequence = c(1L, 101L),
+            n_neigh_sequence = 5L,
+            resolution_sequence = c(0.5, 1.0),
+            features_sets = list(all = rownames(expr_app)),
+            steps = list(all = 12L),
+            n_top_configs = 1L,
+            algorithm_dim_reduction = 7,
+            algorithm_graph_construct = 7,
+            algorithms_clustering_assessment = 7,
+            umap_arguments = list(n_neighbors = 5, n_epochs = 5, init = "random"),
+            save_temp = FALSE,
+            verbose = FALSE
+        ))
+        k_avail <- names(ca_app$all[["12"]]$clustering_stability$split_by_k$Leiden_igraph)[1]
+        stale_mtd <- data.frame(
+            grp = factor(rep(c("A", "B"), each = 12)),
+            row.names = colnames(expr_app)
+        )
+        stale_mtd[[paste0("stable_", k_avail, "_clusters")]] <- factor(rep(99L, 24))
+        stale_mtd[[paste0("ecc_", k_avail)]] <- rep(-1, 24)
+        dir_stale <- tempfile("r3_stale_seurat_")
+        dir.create(dir_stale)
+        on.exit(unlink(dir_stale, recursive = TRUE), add = TRUE)
+        suppressMessages(capture.output(
+            write_shiny_app(expr_app, metadata = stale_mtd, clustassess_object = ca_app, project_folder = dir_stale, prompt_feature_choice = FALSE)
+        ))
+        so_explicit <- suppressWarnings(create_seurat_object_from_clustassess_app(
+            dir_stale, "all", "12", "Leiden_igraph", stable_n_clusters = k_avail
+        ))
+        so_all <- suppressWarnings(create_seurat_object_from_clustassess_app(
+            dir_stale, "all", "12", "Leiden_igraph", stable_n_clusters = NULL
+        ))
+        expected_ecc <- ca_app$all[["12"]]$clustering_stability$split_by_k$Leiden_igraph[[k_avail]]$ecc
+        expect_equal(as.numeric(so_explicit@meta.data[[paste0("ecc_", k_avail)]]), as.numeric(expected_ecc), tolerance = 1e-6)
+        expect_equal(as.numeric(so_all@meta.data[[paste0("ecc_", k_avail)]]), as.numeric(expected_ecc), tolerance = 1e-6)
+        expect_false(any(duplicated(colnames(so_all@meta.data))))
+        expect_false(any(as.character(so_explicit@meta.data[[paste0("stable_", k_avail, "_clusters")]]) == "99"))
+
+        # Full-app rejects 1D UMAP at export time
+        ca_1d <- ca_app
+        ca_1d$all[["12"]]$umap <- ca_1d$all[["12"]]$umap[, 1, drop = FALSE]
+        dir_1d <- tempfile("r3_1d_umap_")
+        dir.create(dir_1d)
+        on.exit(unlink(dir_1d, recursive = TRUE), add = TRUE)
+        expect_error(
+            suppressMessages(capture.output(write_objects(ca_1d, expr_app, NULL, project_folder = dir_1d))),
+            "at least 2 columns"
+        )
+
+        # add_metadata replacing an existing categorical column with >500 categories clears the stale column cleanly
+        dir_501 <- tempfile("r3_501_")
+        dir.create(dir_501)
+        on.exit(unlink(dir_501, recursive = TRUE), add = TRUE)
+        expr_501 <- matrix(abs(rnorm(6 * 505)) + 0.1, 6, 505, dimnames = list(paste0("g", 1:6), paste0("c", 1:505)))
+        mtd_501_init <- data.frame(col1 = factor(rep(c("x", "y"), length.out = 505)), row.names = colnames(expr_501))
+        suppressMessages(capture.output(write_objects(NULL, expr_501, mtd_501_init, project_folder = dir_501)))
+        expect_warning(
+            add_metadata(dir_501, data.frame(col1 = paste0("cat_", seq_len(505)), row.names = colnames(expr_501))),
+            "too high"
+        )
+        mtd_501_after <- readRDS(file.path(dir_501, "metadata.rds"))
+        expect_false("col1" %in% colnames(mtd_501_after$metadata))
+        expect_false("col1" %in% names(mtd_501_after$metadata_unique))
+        expect_false("col1" %in% names(mtd_501_after$metadata_colors))
+    }
+
+    # P2: Mixed named/unnamed ECS, zero-height dendrogram, alpha boundaries
+    named_v <- c(a = 1, b = 1, c = 2, d = 2)
+    unnamed_m <- diag(2)[c(1, 1, 2, 2), ]
+    expect_equal(element_sim(named_v, unnamed_m), 1)
+    expect_equal(unname(element_sim_elscore(named_v, unnamed_m)), rep(1, 4))
+    expect_equal(unname(weighted_element_consistency(list(named_v, unnamed_m))), rep(1, 4))
+    expect_equal(element_sim_matrix(list(named_v, unnamed_m))[1, 2], 1)
+
+    hc_zero <- stats::hclust(stats::dist(matrix(0, nrow = 4, ncol = 2)))
+    expect_equal(element_sim(hc_zero, hc_zero, rescale_path_type_cl1 = "linkage", rescale_path_type_cl2 = "linkage", dist_rescaled_cl1 = TRUE, dist_rescaled_cl2 = TRUE), 1)
+    expect_error(element_sim(diag(2), diag(2), alpha = 0), "strictly between 0 and 1")
+    expect_error(element_sim(diag(2), diag(2), alpha = 1), "strictly between 0 and 1")
+
+    # P2: n_repetitions truncation/override, Stage 1 close resolutions, decimal plot axis ordering
+    expect_error(assess_feature_stability(dge_feat, rownames(dge_feat), steps = 8, feature_type = "all", resolution = 0.5, n_repetitions = 1.99, clustering_algorithm = 7, compute_umap_embeddings = FALSE), "positive 32-bit integer")
+    expect_error(assess_nn_stability(t(dge_feat), n_neigh_sequence = 5, n_repetitions = 1.99, clustering_algorithm = 7), "positive 32-bit integer")
+    expect_no_error(assess_clustering_stability(A8, resolution = 0.5, n_repetitions = 1.99, seed_sequence = c(1L, 2L), clustering_algorithm = 7, verbose = FALSE))
+    fs_eps <- assess_feature_stability(dge_feat, rownames(dge_feat), steps = 8, feature_type = "all", resolution = c(0.3, 0.3 + 1e-16), n_repetitions = 1, clustering_algorithm = 7, compute_umap_embeddings = FALSE)
+    expect_equal(length(fs_eps$by_steps$all[["8"]]), 2L)
+
+    cl_ord <- assess_clustering_stability(A8, resolution = c(0.5, 0.1, 0.05, 0.25, 2, 10), n_repetitions = 2, clustering_algorithm = 7, verbose = FALSE)
+    p_per_res <- plot_clustering_per_value_stability(cl_ord, value_type = "resolution")
+    expect_equal(levels(p_per_res$data$resolution), c("0.05", "0.1", "0.25", "0.5", "2", "10"))
+    p_k_res <- plot_k_resolution_corresp(cl_ord)
+    expect_equal(levels(p_k_res$data$resolution_value), c("0.05", "0.1", "0.25", "0.5", "2", "10"))
+
+    # P2: automatic_stability_assessment unnamed lists rejection & checkpoint non-overwrite warning
+    expect_error(
+        automatic_stability_assessment(dge_feat, n_repetitions = 1, n_neigh_sequence = 5, resolution_sequence = 0.5, features_sets = list(rownames(dge_feat)), steps = list(8), verbose = FALSE),
+        "unique non-empty names"
+    )
+    ckpt_exist <- tempfile(fileext = ".rds")
+    saveRDS(list(complete = TRUE), ckpt_exist)
+    on.exit(unlink(ckpt_exist), add = TRUE)
+    expect_warning(
+        automatic_stability_assessment(
+            dge_feat, n_repetitions = 1, seed_sequence = 1L, n_neigh_sequence = 5L, resolution_sequence = 0.5,
+            features_sets = list(all = rownames(dge_feat)), steps = list(all = 8L), n_top_configs = 1L,
+            algorithm_dim_reduction = 7, algorithm_graph_construct = 7, algorithms_clustering_assessment = 7,
+            compute_umap_embeddings = FALSE, temp_file = ckpt_exist, save_temp = TRUE, verbose = FALSE
+        ),
+        "already exists and is not a partial"
+    )
+    expect_identical(readRDS(ckpt_exist), list(complete = TRUE))
+
+    # P2: make_pca_matrix_processing Inf/overflow, monocle3 install hint, legacy C++ NA guards
+    expect_error(make_pca_matrix_processing(actual_npcs = Inf), "single numeric value")
+    expect_error(make_pca_matrix_processing(seed = Inf), "single numeric value")
+    expect_error(make_pca_matrix_processing(actual_npcs = 2^31), "32-bit integer")
+    expect_error(
+        ClustAssess:::calculate_pac_cpp(matrix(c(0L, NA_integer_, NA_integer_, 0L), 2, 2), matrix(0, 2, 2), 0.1, 0.9),
+        "non-negative non-missing"
+    )
+    expect_error(
+        ClustAssess:::update_connectivity_cpp(matrix(0, 3, 3), c(1L, 2L), c(1L, NA_integer_)),
+        "missing \\(NA\\)"
+    )
+
+    # P1.1: Stage 1 UMAP & parallel element_sim_matrix fall back cleanly on uninitialized PSOCK workers
+    if (requireNamespace("doParallel", quietly = TRUE)) {
+        cl_r3 <- parallel::makeCluster(2L)
+        on.exit({
+            foreach::registerDoSEQ()
+            try(parallel::stopCluster(cl_r3), silent = TRUE)
+        }, add = TRUE)
+        doParallel::registerDoParallel(cl_r3)
+        expect_no_error(suppressMessages(
+            assess_feature_stability(
+                data_matrix = dge_feat, feature_set = rownames(dge_feat), steps = 8L,
+                feature_type = "all", resolution = 0.5, seed_sequence = c(1L, 101L), graph_reduction_type = "UMAP",
+                clustering_algorithm = 7, umap_arguments = list(n_neighbors = 5, n_epochs = 5, init = "random"),
+                compute_umap_embeddings = FALSE, verbose = FALSE
+            )
+        ))
+        sm_ps <- suppressMessages(element_sim_matrix(list(c(1, 1, 2, 2), c(1, 2, 2, 2), c(1, 1, 2, 2))))
+        expect_equal(sm_ps[1, 3], 1)
+    }
+
+    # P0.2: Direct Monocle3 conversion aligns independently named mb/ecc vectors
+    if (requireNamespace("monocle3", quietly = TRUE)) {
+        set.seed(77)
+        expr_m3 <- matrix(abs(rnorm(20 * 24)) + 0.2, 20, 24, dimnames = list(paste0("g", 1:20), paste0("c", 1:24)))
+        ca_m3 <- suppressWarnings(automatic_stability_assessment(
+            expression_matrix = expr_m3,
+            n_repetitions = 2,
+            seed_sequence = c(1L, 101L),
+            n_neigh_sequence = 5L,
+            resolution_sequence = 0.8,
+            features_sets = list(all = rownames(expr_m3)),
+            steps = list(all = 12L),
+            n_top_configs = 1L,
+            algorithm_dim_reduction = 7,
+            algorithm_graph_construct = 7,
+            algorithms_clustering_assessment = 7,
+            umap_arguments = list(n_neighbors = 5, n_epochs = 5, init = "random"),
+            save_temp = FALSE,
+            verbose = FALSE
+        ))
+        k_m3 <- names(ca_m3$all[["12"]]$clustering_stability$split_by_k$Leiden_igraph)[1]
+        orig_mb <- ca_m3$all[["12"]]$clustering_stability$split_by_k$Leiden_igraph[[k_m3]]$partitions[[1]]$mb
+        orig_ecc <- ca_m3$all[["12"]]$clustering_stability$split_by_k$Leiden_igraph[[k_m3]]$ecc
+        names(orig_mb) <- colnames(expr_m3)
+        names(orig_ecc) <- colnames(expr_m3)
+        # Reverse named mb and ecc while keeping PCA/UMAP in canonical order
+        ca_m3$all[["12"]]$clustering_stability$split_by_k$Leiden_igraph[[k_m3]]$partitions[[1]]$mb <- rev(orig_mb)
+        ca_m3$all[["12"]]$clustering_stability$split_by_k$Leiden_igraph[[k_m3]]$ecc <- rev(orig_ecc)
+        cds_m3 <- suppressWarnings(create_monocle_from_clustassess(
+            normalized_expression_matrix = expr_m3,
+            count_matrix = NULL,
+            clustassess_object = ca_m3,
+            metadata_df = NULL,
+            stable_feature_type = "all",
+            stable_feature_set_size = "12",
+            stable_clustering_method = "Leiden_igraph",
+            stable_n_clusters = k_m3
+        ))
+        expect_equal(as.character(cds_m3@colData[[paste0("stable_", k_m3, "_clusters")]]), as.character(unname(orig_mb)))
+        expect_equal(as.numeric(cds_m3@colData[[paste0("ecc_", k_m3)]]), as.numeric(unname(orig_ecc)))
+    }
+})
+
+test_that("Sparse Leiden zeros, feature-stage ECC alignment, Matrix inputs, transactional export, and HDF5 name guards", {
+    # P1.1: Explicit sparse zero does not flip Leidenbase (algorithm 6) between directed and undirected graphs
+    if (requireNamespace("leidenbase", quietly = TRUE)) {
+        i5 <- 1:5
+        g_zero <- Matrix::sparseMatrix(
+            i = c(i5, i5, 1L),
+            j = c(i5, 2L, 1:4, 5L),
+            x = c(rep(1, 10), 0),
+            dimnames = list(letters[i5], letters[i5])
+        )
+        r_zero <- assess_clustering_stability(g_zero, resolution = 0.5, seed_sequence = 1L, clustering_algorithm = 6, verbose = FALSE)
+        r_drop <- assess_clustering_stability(Matrix::drop0(g_zero), resolution = 0.5, seed_sequence = 1L, clustering_algorithm = 6, verbose = FALSE)
+        mb_zero <- r_zero$split_by_resolution$Leidenbase[["0.5"]]$clusters[[1]]$partitions[[1]]$mb
+        mb_drop <- r_drop$split_by_resolution$Leidenbase[["0.5"]]$clusters[[1]]$partitions[[1]]$mb
+        expect_equal(element_sim(mb_zero, mb_drop), 1)
+    }
+
+    # P1.3 (a): Base matrix and dsCMatrix symmetric adjacency matrices succeed with Seurat algorithms 1:3
+    A8 <- matrix(0, 8, 8)
+    A8[1:4, 1:4] <- 1
+    A8[5:8, 5:8] <- 1
+    diag(A8) <- 0
+    c8 <- paste0("cell_", 1:8)
+    dimnames(A8) <- list(c8, c8)
+    A8_dgc <- ClustAssess:::as_dgc_matrix(A8)
+    A8_dsc <- Matrix::forceSymmetric(A8_dgc)
+    for (alg in 1:3) {
+        res_dgc <- assess_clustering_stability(A8_dgc, resolution = 0.5, seed_sequence = 1L, clustering_algorithm = alg, verbose = FALSE)
+        res_mat <- assess_clustering_stability(A8, resolution = 0.5, seed_sequence = 1L, clustering_algorithm = alg, verbose = FALSE)
+        res_dsc <- assess_clustering_stability(A8_dsc, resolution = 0.5, seed_sequence = 1L, clustering_algorithm = alg, verbose = FALSE)
+        nm <- names(res_dgc$split_by_resolution)[1]
+        mb_dgc <- res_dgc$split_by_resolution[[nm]][["0.5"]]$clusters[[1]]$partitions[[1]]$mb
+        mb_mat <- res_mat$split_by_resolution[[nm]][["0.5"]]$clusters[[1]]$partitions[[1]]$mb
+        mb_dsc <- res_dsc$split_by_resolution[[nm]][["0.5"]]$clusters[[1]]$partitions[[1]]$mb
+        expect_equal(element_sim(mb_dgc, mb_mat), 1)
+        expect_equal(element_sim(mb_dgc, mb_dsc), 1)
+    }
+
+    # P1.3 (b): dgCMatrix and dgeMatrix embeddings work across get_nn_conn_comps, assess_nn_stability (UMAP & PCA), and assess_feature_stability
+    set.seed(41)
+    emb_base <- matrix(rnorm(20 * 4), nrow = 20, ncol = 4, dimnames = list(paste0("c", 1:20), paste0("PC_", 1:4)))
+    emb_dgc <- Matrix::Matrix(emb_base, sparse = TRUE)
+    emb_dge <- methods::as(methods::as(methods::as(emb_base, "dMatrix"), "generalMatrix"), "unpackedMatrix")
+    umap_fast <- list(n_neighbors = 5, n_epochs = 5, init = "random")
+    for (emb_in in list(emb_dgc, emb_dge)) {
+        cc_res <- get_nn_conn_comps(emb_in, n_neigh_sequence = 5L, seed_sequence = 1L, include_umap = TRUE, umap_arguments = umap_fast)
+        expect_true("UMAP" %in% names(cc_res))
+        nn_res_umap <- assess_nn_stability(
+            emb_in, n_neigh_sequence = 5L, seed_sequence = 1L,
+            graph_reduction_type = "UMAP", clustering_algorithm = 7,
+            umap_arguments = umap_fast
+        )
+        expect_true("UMAP_snn" %in% names(nn_res_umap$n_neigh_ec_consistency))
+    }
+    expr_mat16 <- matrix(abs(rnorm(12 * 16)) + 0.1, 12, 16, dimnames = list(paste0("g", 1:12), paste0("c", 1:16)))
+    custom_sp_pca <- function(m) {
+        res <- stats::prcomp(m, rank. = 3)$x
+        Matrix::Matrix(res, sparse = TRUE)
+    }
+    fs_sp_umap <- assess_feature_stability(
+        data_matrix = expr_mat16, feature_set = rownames(expr_mat16), steps = 8L,
+        feature_type = "all", resolution = 0.5, seed_sequence = 1L,
+        graph_reduction_type = "UMAP", matrix_processing = custom_sp_pca,
+        umap_arguments = umap_fast, compute_umap_embeddings = TRUE,
+        clustering_algorithm = 7, verbose = FALSE
+    )
+    expect_equal(ncol(fs_sp_umap$embedding_list$all[["8"]]), 2L)
+
+    # P2 #1: Algorithm 7 rejects ModularityVertexPartition (ignores resolution in leidenbase)
+    expect_error(
+        ClustAssess:::process_clustering_arguments(list(partition_type = "ModularityVertexPartition"), 7),
+        "not compatible"
+    )
+    expect_error(
+        ClustAssess:::clustering_functions(A8_dgc, resolution = 1, seed = 1, algorithm = 7, partition_type = "ModularityVertexPartition"),
+        "not compatible"
+    )
+    expect_no_error(
+        ClustAssess:::process_clustering_arguments(list(partition_type = "RBConfigurationVertexPartition"), 7)
+    )
+
+    # P2 #3 & hclust height ~1000 overflow (both positive and negative r)
+    expect_error(
+        element_sim(c(1, 1, 2, 2), outer(c(1, 1, 2, 2), 1:2, "==") * 1, alpha = 1e-16),
+        "1e-6"
+    )
+    hc_big <- stats::hclust(stats::dist(matrix(c(0, 1, 1000, 1001, 0, 1, 1000, 1001), nrow = 4)))
+    expect_equal(
+        element_sim(hc_big, hc_big, r_cl1 = 1, r_cl2 = 1, rescale_path_type_cl1 = "linkage", rescale_path_type_cl2 = "linkage", dist_rescaled_cl1 = FALSE, dist_rescaled_cl2 = FALSE),
+        1
+    )
+    expect_equal(
+        element_sim(hc_big, hc_big, r_cl1 = -1, r_cl2 = -1, rescale_path_type_cl1 = "linkage", rescale_path_type_cl2 = "linkage", dist_rescaled_cl1 = FALSE, dist_rescaled_cl2 = FALSE),
+        1
+    )
+
+    # P2 #6: automatic_stability_assessment rejects reserved names, mismatched names, and n_top_configs = 0
+    expect_error(
+        automatic_stability_assessment(
+            expr_mat16, n_repetitions = 1, n_neigh_sequence = 5, resolution_sequence = 0.5,
+            features_sets = list(feature_stability = rownames(expr_mat16)),
+            steps = list(feature_stability = 8L), verbose = FALSE
+        ),
+        "reserved"
+    )
+    expect_error(
+        automatic_stability_assessment(
+            expr_mat16, n_repetitions = 1, n_neigh_sequence = 5, resolution_sequence = 0.5,
+            features_sets = list(a = rownames(expr_mat16), b = rownames(expr_mat16)),
+            steps = list(a = 8L), verbose = FALSE
+        ),
+        "same names"
+    )
+    expect_error(
+        automatic_stability_assessment(
+            expr_mat16, n_repetitions = 1, n_neigh_sequence = 5, resolution_sequence = 0.5,
+            features_sets = list(a = rownames(expr_mat16)),
+            steps = list(a = 8L), n_top_configs = 0, verbose = FALSE
+        ),
+        "positive 32-bit integer"
+    )
+
+    # P2 #7: Constant masked continuous_color_domain expands consistently for screen & download
+    expect_equal(ClustAssess:::continuous_color_domain(c(5, 5, 5)), c(5, 5.25))
+    expect_equal(ClustAssess:::continuous_color_domain(c(0, 0)), c(0, 1))
+
+    # P1.2, P2 #2, P2 #4, P2 #5: Export validation, Shiny Feature Stability end-to-end, interrupt rollback, and stale unavailable k cleanup
+    if (requireNamespace("rhdf5", quietly = TRUE)) {
+        set.seed(1206)
+        expr_e2e <- matrix(abs(rnorm(20 * 24)) + 0.2, 20, 24, dimnames = list(paste0("g", 1:20), paste0("c", 1:24)))
+        ca_e2e <- suppressWarnings(automatic_stability_assessment(
+            expression_matrix = expr_e2e,
+            n_repetitions = 3,
+            seed_sequence = c(1L, 101L, 201L),
+            n_neigh_sequence = 5L,
+            resolution_sequence = c(0.5, 1.0),
+            features_sets = list(all = rownames(expr_e2e)),
+            steps = list(all = c(8L, 12L)),
+            n_top_configs = 1L,
+            algorithm_dim_reduction = 7,
+            algorithm_graph_construct = 7,
+            algorithms_clustering_assessment = 7,
+            umap_arguments = umap_fast,
+            save_temp = FALSE,
+            verbose = FALSE
+        ))
+
+        # P1.2: Reversed named feature_stability$by_steps ECC, short ECC, and reversed incremental ECC are rejected
+        ca_rev_ecc <- ca_e2e
+        ecc_vec <- ca_rev_ecc$feature_stability$by_steps$all[["8"]][["0.5"]]$ecc
+        names(ecc_vec) <- colnames(expr_e2e)
+        ca_rev_ecc$feature_stability$by_steps$all[["8"]][["0.5"]]$ecc <- rev(ecc_vec)
+        dir_bad1 <- tempfile("p12_rev_")
+        dir.create(dir_bad1)
+        on.exit(unlink(dir_bad1, recursive = TRUE), add = TRUE)
+        expect_error(
+            suppressMessages(capture.output(write_objects(ca_rev_ecc, expr_e2e, NULL, project_folder = dir_bad1))),
+            "Inconsistent cell ordering"
+        )
+
+        ca_short_ecc <- ca_e2e
+        ca_short_ecc$feature_stability$by_steps$all[["8"]][["0.5"]]$ecc <- c(0.5, 0.5)
+        expect_error(
+            suppressMessages(capture.output(write_objects(ca_short_ecc, expr_e2e, NULL, project_folder = dir_bad1))),
+            "has 2 cells, expected 24"
+        )
+
+        inc_pair <- names(ca_e2e$feature_stability$incremental$all)[1]
+        ca_rev_inc <- ca_e2e
+        inc_vec <- ca_rev_inc$feature_stability$incremental$all[[inc_pair]][["0.5"]]
+        names(inc_vec) <- colnames(expr_e2e)
+        ca_rev_inc$feature_stability$incremental$all[[inc_pair]][["0.5"]] <- rev(inc_vec)
+        expect_error(
+            suppressMessages(capture.output(write_objects(ca_rev_inc, expr_e2e, NULL, project_folder = dir_bad1))),
+            "Inconsistent cell ordering"
+        )
+
+        # P2 #4: Missing, 1D, and non-finite feature_stability$embedding_list entries rejected even for non-selected steps
+        non_selected_sz <- setdiff(c("8", "12"), setdiff(names(ca_e2e$all), "feature_list"))[1]
+        ca_miss_emb <- ca_e2e
+        ca_miss_emb$feature_stability$embedding_list$all[[non_selected_sz]] <- NULL
+        expect_error(
+            suppressMessages(capture.output(write_objects(ca_miss_emb, expr_e2e, NULL, project_folder = dir_bad1))),
+            "missing a UMAP embedding"
+        )
+        ca_1d_emb <- ca_e2e
+        ca_1d_emb$feature_stability$embedding_list$all[[non_selected_sz]] <- ca_e2e$feature_stability$embedding_list$all[[non_selected_sz]][, 1, drop = FALSE]
+        expect_error(
+            suppressMessages(capture.output(write_objects(ca_1d_emb, expr_e2e, NULL, project_folder = dir_bad1))),
+            "at least 2 columns"
+        )
+        ca_inf_emb <- ca_e2e
+        ca_inf_emb$feature_stability$embedding_list$all[[non_selected_sz]][1, 1] <- NaN
+        expect_error(
+            suppressMessages(capture.output(write_objects(ca_inf_emb, expr_e2e, NULL, project_folder = dir_bad1))),
+            "invalid UMAP embedding"
+        )
+
+        # P1.2 end-to-end: valid export + Shiny Feature Stability server reads exact cell-order ECC
+        selected_sz <- setdiff(names(ca_e2e$all), "feature_list")[1]
+        k_avail <- names(ca_e2e$all[[selected_sz]]$clustering_stability$split_by_k$Leiden_igraph)[1]
+        mtd_stale_unavail <- data.frame(
+            grp = factor(rep(c("A", "B"), each = 12)),
+            stable_999_clusters = factor(rep(999L, 24)),
+            ecc_999 = rep(-5, 24),
+            row.names = colnames(expr_e2e)
+        )
+        dir_ok <- tempfile("p12_ok_")
+        dir.create(dir_ok)
+        on.exit(unlink(dir_ok, recursive = TRUE), add = TRUE)
+        suppressMessages(capture.output(
+            write_shiny_app(expr_e2e, metadata = mtd_stale_unavail, clustassess_object = ca_e2e, project_folder = dir_ok, prompt_feature_choice = FALSE)
+        ))
+
+        if (requireNamespace("shiny", quietly = TRUE)) {
+            old_wd <- getwd()
+            setwd(dir_ok)
+            on.exit(setwd(old_wd), add = TRUE)
+            sess_fs <- shiny::MockShinySession$new()
+            env_fs <- ClustAssess:::get_session_env(sess_fs)
+            env_fs$feature_ordering <- rhdf5::h5read("stability.h5", "feature_ordering")
+            env_fs$dimension <- shiny::reactiveVal(c(1000, 800))
+            env_fs$height_ratio <- 0.6
+            shiny::testServer(ClustAssess:::server_dimensionality_stability, session = sess_fs, {
+                session$setInputs(
+                    select_ftype_umap = "all",
+                    select_fsize_umap = "8",
+                    by_step_resolution = "0.5"
+                )
+                session$flushReact()
+                expect_equal(
+                    as.numeric(ecc_value()),
+                    as.numeric(ca_e2e$feature_stability$by_steps$all[["8"]][["0.5"]]$ecc),
+                    tolerance = 1e-12
+                )
+            })
+            setwd(old_wd)
+        }
+
+        # P2 #5: Requesting an unavailable k clears pre-existing stale stable_<k>_clusters & ecc_<k>
+        if (requireNamespace("Seurat", quietly = TRUE) && requireNamespace("SeuratObject", quietly = TRUE)) {
+            suppressWarnings(expect_warning(
+                so_unavail <- create_seurat_object_from_clustassess_app(
+                    dir_ok, "all", selected_sz, "Leiden_igraph", stable_n_clusters = c(k_avail, "999")
+                ),
+                "Only the n clusters"
+            ))
+            expect_false("stable_999_clusters" %in% colnames(so_unavail@meta.data))
+            expect_false("ecc_999" %in% colnames(so_unavail@meta.data))
+            expect_true(paste0("stable_", k_avail, "_clusters") %in% colnames(so_unavail@meta.data))
+        }
+        if (requireNamespace("monocle3", quietly = TRUE)) {
+            suppressWarnings(expect_warning(
+                cds_dir <- create_monocle_from_clustassess(
+                    normalized_expression_matrix = expr_e2e,
+                    clustassess_object = ca_e2e,
+                    metadata_df = mtd_stale_unavail,
+                    stable_feature_type = "all",
+                    stable_feature_set_size = selected_sz,
+                    stable_clustering_method = "Leiden_igraph",
+                    stable_n_clusters = c(k_avail, "999")
+                ),
+                "Only the n clusters"
+            ))
+            expect_false("stable_999_clusters" %in% colnames(as.data.frame(cds_dir@colData)))
+            expect_false("ecc_999" %in% colnames(as.data.frame(cds_dir@colData)))
+
+            suppressWarnings(expect_warning(
+                cds_app <- create_monocle_from_clustassess_app(
+                    dir_ok, "all", selected_sz, "Leiden_igraph", stable_n_clusters = c(k_avail, "999")
+                ),
+                "Only the n clusters"
+            ))
+            expect_false("stable_999_clusters" %in% colnames(as.data.frame(cds_app@colData)))
+            expect_false("ecc_999" %in% colnames(as.data.frame(cds_app@colData)))
+        }
+
+        # P2 #2 (a): Interrupt between staged file moves in write_objects cleans up moved metadata.rds
+        dir_int_wo <- tempfile("p22_wo_")
+        dir.create(dir_int_wo)
+        on.exit(unlink(dir_int_wo, recursive = TRUE, expand = FALSE), add = TRUE)
+        options(ClustAssess._test_rename_hits = 0L)
+        on.exit(options(ClustAssess._test_rename_hits = NULL), add = TRUE)
+        trace(
+            ClustAssess:::finalize_staged_file,
+            tracer = quote({
+                h <- getOption("ClustAssess._test_rename_hits", 0L) + 1L
+                options(ClustAssess._test_rename_hits = h)
+                if (h == 2L) {
+                    signalCondition(structure(list(message = "finalize interrupt"), class = c("interrupt", "condition")))
+                }
+            }),
+            print = FALSE
+        )
+        wo_interrupted <- FALSE
+        tryCatch(
+            suppressMessages(capture.output(write_objects(NULL, expr_e2e, NULL, project_folder = dir_int_wo))),
+            interrupt = function(e) { wo_interrupted <<- TRUE },
+            finally = {
+                suppressMessages(untrace(ClustAssess:::finalize_staged_file))
+                options(ClustAssess._test_rename_hits = NULL)
+            }
+        )
+        expect_true(wo_interrupted)
+        expect_identical(list.files(dir_int_wo, all.files = TRUE, no.. = TRUE), character(0))
+        suppressMessages(capture.output(write_objects(NULL, expr_e2e, NULL, project_folder = dir_int_wo)))
+        expect_true(all(c("metadata.rds", "expression.h5") %in% list.files(dir_int_wo)))
+
+        # Interrupt right before app.R finalization inside write_shiny_app cleans up metadata.rds & expression.h5
+        dir_int_app <- tempfile("p22_app_")
+        dir.create(dir_int_app)
+        on.exit(unlink(dir_int_app, recursive = TRUE, expand = FALSE), add = TRUE)
+        options(ClustAssess._test_rename_hits = 0L)
+        trace(
+            ClustAssess:::finalize_staged_file,
+            tracer = quote({
+                h <- getOption("ClustAssess._test_rename_hits", 0L) + 1L
+                options(ClustAssess._test_rename_hits = h)
+                if (h == 3L) {
+                    signalCondition(structure(list(message = "app finalize interrupt"), class = c("interrupt", "condition")))
+                }
+            }),
+            print = FALSE
+        )
+        app_interrupted <- FALSE
+        tryCatch(
+            suppressMessages(capture.output(write_shiny_app(expr_e2e, metadata = NULL, clustassess_object = NULL, project_folder = dir_int_app, prompt_feature_choice = FALSE))),
+            interrupt = function(e) { app_interrupted <<- TRUE },
+            finally = {
+                suppressMessages(untrace(ClustAssess:::finalize_staged_file))
+                options(ClustAssess._test_rename_hits = NULL)
+            }
+        )
+        expect_true(app_interrupted)
+        expect_identical(list.files(dir_int_app, all.files = TRUE, no.. = TRUE), character(0))
+        suppressMessages(capture.output(write_shiny_app(expr_e2e, metadata = NULL, clustassess_object = NULL, project_folder = dir_int_app, prompt_feature_choice = FALSE)))
+        expect_true(all(c("metadata.rds", "expression.h5", "app.R") %in% list.files(dir_int_app)))
+
+        # P0: Wildcard/glob characters in project_folder (study[1]) never delete files in sibling study1
+        glob_root <- tempfile("p0_glob_")
+        dir.create(glob_root)
+        on.exit(unlink(glob_root, recursive = TRUE, expand = FALSE), add = TRUE)
+        dir_bracket <- file.path(glob_root, "study[1]")
+        dir_sibling <- file.path(glob_root, "study1")
+        dir.create(dir_sibling)
+        saveRDS("sibling_sentinel", file.path(dir_sibling, "metadata.rds"))
+        writeLines("sibling_expr", file.path(dir_sibling, "expression.h5"))
+        writeLines("sibling_stab", file.path(dir_sibling, "stability.h5"))
+        writeLines("sibling_app", file.path(dir_sibling, "app.R"))
+        expect_error(
+            suppressMessages(capture.output(write_shiny_app(
+                expr_e2e, metadata = NULL, clustassess_object = NULL,
+                project_folder = dir_bracket, organism_enrichment = stop("forced_fail"),
+                prompt_feature_choice = FALSE
+            ))),
+            "forced_fail"
+        )
+        expect_identical(list.files(dir_bracket, all.files = TRUE, no.. = TRUE), character(0))
+        expect_identical(readRDS(file.path(dir_sibling, "metadata.rds")), "sibling_sentinel")
+        expect_identical(readLines(file.path(dir_sibling, "expression.h5")), "sibling_expr")
+        expect_identical(readLines(file.path(dir_sibling, "stability.h5")), "sibling_stab")
+        expect_identical(readLines(file.path(dir_sibling, "app.R")), "sibling_app")
+
+        # P0 (tilde): Home-relative ~/study[1] resolves HOME cleanly and never touches literal ./~/study[1] or leaves staging files
+        tilde_root <- tempfile("p0_tilde_")
+        fake_home <- file.path(tilde_root, "home")
+        fake_cwd <- file.path(tilde_root, "cwd")
+        lit_tilde_dir <- file.path(fake_cwd, "~", "study[1]")
+        home_sib <- file.path(fake_home, "study1")
+        dir.create(lit_tilde_dir, recursive = TRUE)
+        dir.create(home_sib, recursive = TRUE)
+        on.exit(unlink(tilde_root, recursive = TRUE, expand = FALSE), add = TRUE)
+        saveRDS("lit_mtd", file.path(lit_tilde_dir, "metadata.rds"))
+        writeLines("lit_expr", file.path(lit_tilde_dir, "expression.h5"))
+        writeLines("lit_app", file.path(lit_tilde_dir, "app.R"))
+        saveRDS("sib_mtd", file.path(home_sib, "metadata.rds"))
+
+        old_home <- Sys.getenv("HOME", unset = NA_character_)
+        old_cwd <- getwd()
+        on.exit({
+            setwd(old_cwd)
+            if (is.na(old_home)) Sys.unsetenv("HOME") else Sys.setenv(HOME = old_home)
+        }, add = TRUE)
+        Sys.setenv(HOME = fake_home)
+        setwd(fake_cwd)
+
+        expect_error(
+            suppressMessages(capture.output(write_shiny_app(
+                expr_e2e, metadata = NULL, clustassess_object = NULL,
+                project_folder = "~/study[1]", organism_enrichment = stop("tilde_fail"),
+                prompt_feature_choice = FALSE
+            ))),
+            "tilde_fail"
+        )
+        expect_identical(list.files(file.path(fake_home, "study[1]"), all.files = TRUE, no.. = TRUE), character(0))
+        expect_identical(readRDS(file.path(lit_tilde_dir, "metadata.rds")), "lit_mtd")
+        expect_identical(readLines(file.path(lit_tilde_dir, "expression.h5")), "lit_expr")
+        expect_identical(readLines(file.path(lit_tilde_dir, "app.R")), "lit_app")
+        expect_identical(readRDS(file.path(home_sib, "metadata.rds")), "sib_mtd")
+
+        # Succeeding ~/study[1] export leaves zero hidden staging files
+        suppressMessages(capture.output(write_shiny_app(
+            expr_e2e, metadata = NULL, clustassess_object = NULL,
+            project_folder = "~/study[1]", prompt_feature_choice = FALSE
+        )))
+        expect_setequal(
+            list.files(file.path(fake_home, "study[1]"), all.files = TRUE, no.. = TRUE),
+            c("metadata.rds", "expression.h5", "app.R")
+        )
+        expect_identical(readRDS(file.path(lit_tilde_dir, "metadata.rds")), "lit_mtd")
+        setwd(old_cwd)
+        if (is.na(old_home)) Sys.unsetenv("HOME") else Sys.setenv(HOME = old_home)
+
+        # P1: Concurrent writer collision never deletes another writer's files in write_objects or write_shiny_app
+        dir_race1 <- tempfile("p1_race_wo_")
+        dir.create(dir_race1)
+        on.exit(unlink(dir_race1, recursive = TRUE, expand = FALSE), add = TRUE)
+        options(ClustAssess._test_race_dir = dir_race1, ClustAssess._test_race_hits = 0L)
+        on.exit(options(ClustAssess._test_race_dir = NULL, ClustAssess._test_race_hits = NULL), add = TRUE)
+        trace(
+            ClustAssess:::finalize_staged_file,
+            tracer = quote({
+                h <- getOption("ClustAssess._test_race_hits", 0L) + 1L
+                options(ClustAssess._test_race_hits = h)
+                if (h == 2L) {
+                    writeLines("other_writer_expr", file.path(getOption("ClustAssess._test_race_dir"), "expression.h5"))
+                }
+            }),
+            print = FALSE
+        )
+        tryCatch(
+            expect_error(
+                suppressMessages(capture.output(write_objects(NULL, expr_e2e, NULL, project_folder = dir_race1))),
+                "already exists"
+            ),
+            finally = {
+                suppressMessages(untrace(ClustAssess:::finalize_staged_file))
+                options(ClustAssess._test_race_dir = NULL, ClustAssess._test_race_hits = NULL)
+            }
+        )
+        expect_false(file.exists(file.path(dir_race1, "metadata.rds")))
+        expect_identical(readLines(file.path(dir_race1, "expression.h5")), "other_writer_expr")
+
+        dir_race2 <- tempfile("p1_race_app_")
+        dir.create(dir_race2)
+        on.exit(unlink(dir_race2, recursive = TRUE, expand = FALSE), add = TRUE)
+        options(ClustAssess._test_race_dir = dir_race2, ClustAssess._test_race_hits = 0L)
+        trace(
+            ClustAssess:::finalize_staged_file,
+            tracer = quote({
+                h <- getOption("ClustAssess._test_race_hits", 0L) + 1L
+                options(ClustAssess._test_race_hits = h)
+                if (h == 3L) {
+                    writeLines("other_writer_app", file.path(getOption("ClustAssess._test_race_dir"), "app.R"))
+                }
+            }),
+            print = FALSE
+        )
+        tryCatch(
+            expect_error(
+                suppressMessages(capture.output(write_shiny_app(expr_e2e, metadata = NULL, clustassess_object = NULL, project_folder = dir_race2, prompt_feature_choice = FALSE))),
+                "already exists"
+            ),
+            finally = {
+                suppressMessages(untrace(ClustAssess:::finalize_staged_file))
+                options(ClustAssess._test_race_dir = NULL, ClustAssess._test_race_hits = NULL)
+            }
+        )
+        expect_false(file.exists(file.path(dir_race2, "metadata.rds")))
+        expect_false(file.exists(file.path(dir_race2, "expression.h5")))
+        expect_identical(readLines(file.path(dir_race2, "app.R")), "other_writer_app")
+
+        dir_race3 <- tempfile("p1_race_entry_")
+        dir.create(dir_race3)
+        on.exit(unlink(dir_race3, recursive = TRUE, expand = FALSE), add = TRUE)
+        options(ClustAssess._test_race_dir = dir_race3)
+        trace(
+            ClustAssess:::write_objects_impl,
+            tracer = quote({
+                d <- getOption("ClustAssess._test_race_dir")
+                saveRDS("other_writer_mtd", file.path(d, "metadata.rds"))
+                writeLines("other_writer_expr", file.path(d, "expression.h5"))
+            }),
+            print = FALSE
+        )
+        tryCatch(
+            expect_error(
+                suppressMessages(capture.output(write_shiny_app(expr_e2e, metadata = NULL, clustassess_object = NULL, project_folder = dir_race3, prompt_feature_choice = FALSE))),
+                "already exists"
+            ),
+            finally = {
+                suppressMessages(untrace(ClustAssess:::write_objects_impl))
+                options(ClustAssess._test_race_dir = NULL)
+            }
+        )
+        expect_identical(readRDS(file.path(dir_race3, "metadata.rds")), "other_writer_mtd")
+        expect_identical(readLines(file.path(dir_race3, "expression.h5")), "other_writer_expr")
+
+        # Identity-verified quarantine rollback refuses to delete a byte-identical replacement file (even under overlapping external renames)
+        dir_id_check <- tempfile("p1_id_check_")
+        dir_q_check <- tempfile("p1_q_check_")
+        dir.create(dir_id_check)
+        dir.create(dir_q_check)
+        on.exit(unlink(c(dir_id_check, dir_q_check), recursive = TRUE, expand = FALSE), add = TRUE)
+        f_orig <- file.path(dir_id_check, "target.rds")
+        f_aside <- file.path(dir_id_check, "aside.rds")
+        saveRDS("identical_payload", f_orig)
+        orig_id <- ClustAssess:::file_identity_cpp(f_orig)
+        expect_true(file.rename(f_orig, f_aside))
+        saveRDS("identical_payload", f_orig)
+        repl_id <- ClustAssess:::file_identity_cpp(f_orig)
+        expect_false(identical(orig_id, repl_id))
+        expect_false(ClustAssess:::unlink_if_same_file_cpp(f_orig, orig_id, dir_q_check))
+        expect_true(file.exists(f_orig))
+        expect_identical(ClustAssess:::file_identity_cpp(f_orig), repl_id)
+        expect_true(ClustAssess:::unlink_if_same_file_cpp(f_orig, repl_id, dir_q_check))
+        expect_false(file.exists(f_orig))
+
+        # Non-recursive stage cleanup deletes only owned staged files and preserves unexpected quarantined files
+        st_clean_dir <- tempfile("p1_stage_keep_")
+        dir.create(st_clean_dir)
+        on.exit(unlink(st_clean_dir, recursive = TRUE, expand = FALSE), add = TRUE)
+        st_owned <- file.path(st_clean_dir, "metadata.rds")
+        st_unowned <- file.path(st_clean_dir, ".ca_rb_unexpected")
+        writeLines("owned", st_owned)
+        writeLines("preserve_me", st_unowned)
+        ClustAssess:::cleanup_stage_dir(st_clean_dir, st_owned)
+        expect_false(file.exists(st_owned))
+        expect_true(dir.exists(st_clean_dir))
+        expect_identical(readLines(st_unowned), "preserve_me")
+        unlink(st_unowned, expand = FALSE)
+        ClustAssess:::cleanup_stage_dir(st_clean_dir, st_owned)
+        expect_false(dir.exists(st_clean_dir))
+
+        # SHA-256 digest in 6-field file_identity_cpp matches NIST vectors and prevents delete+recreate & in-place overwrite deletion on rollback
+        sha_dir <- tempfile("p0_sha_")
+        dir.create(sha_dir)
+        on.exit(unlink(sha_dir, recursive = TRUE, expand = FALSE), add = TRUE)
+        f_empty <- file.path(sha_dir, "empty.bin")
+        f_abc <- file.path(sha_dir, "abc.bin")
+        file.create(f_empty)
+        writeBin(charToRaw("abc"), f_abc)
+        expect_identical(ClustAssess:::file_identity_cpp(f_empty)[6], "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+        expect_identical(ClustAssess:::file_identity_cpp(f_abc)[6], "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+
+        # Test both delete+recreate and in-place overwrite of equal-size content under hard-link AND copy fallback
+        for (pub_mode in c("link", "copy")) {
+            for (repl_mode in c("recreate", "inplace")) {
+                d_sub <- tempfile(paste0("p0_", pub_mode, "_", repl_mode, "_"))
+                dir.create(d_sub)
+                on.exit(unlink(d_sub, recursive = TRUE, expand = FALSE), add = TRUE)
+                local({
+                    orig_link <- base::file.link
+                    if (pub_mode == "copy") {
+                        testthat::local_mocked_bindings(file.link = function(from, to) FALSE, .package = "base")
+                    }
+                    options(ClustAssess._test_sh_hits = 0L, ClustAssess._test_sh_dir = d_sub, ClustAssess._test_sh_mode = repl_mode)
+                    on.exit(options(ClustAssess._test_sh_hits = NULL, ClustAssess._test_sh_dir = NULL, ClustAssess._test_sh_mode = NULL), add = TRUE)
+                    trace(
+                        ClustAssess:::finalize_staged_file,
+                        tracer = quote({
+                            h <- getOption("ClustAssess._test_sh_hits", 0L) + 1L
+                            options(ClustAssess._test_sh_hits = h)
+                            if (h == 3L) {
+                                dd <- getOption("ClustAssess._test_sh_dir")
+                                md <- getOption("ClustAssess._test_sh_mode")
+                                mtd_p <- file.path(dd, "metadata.rds")
+                                orig_sz <- file.info(mtd_p)$size
+                                repl_raw <- rep(as.raw(0x5a), orig_sz)
+                                if (identical(md, "recreate")) {
+                                    unlink(mtd_p, expand = FALSE)
+                                    writeBin(repl_raw, mtd_p)
+                                } else {
+                                    con <- file(mtd_p, open = "r+b")
+                                    writeBin(repl_raw, con)
+                                    close(con)
+                                }
+                                writeLines("late_app", file.path(dd, "app.R"))
+                            }
+                        }),
+                        print = FALSE
+                    )
+                    tryCatch(
+                        expect_error(
+                            suppressMessages(capture.output(write_shiny_app(expr_e2e, metadata = NULL, clustassess_object = NULL, project_folder = d_sub, prompt_feature_choice = FALSE))),
+                            "already exists"
+                        ),
+                        finally = suppressMessages(untrace(ClustAssess:::finalize_staged_file))
+                    )
+                })
+                expect_true(file.exists(file.path(d_sub, "metadata.rds")))
+                got_raw <- readBin(file.path(d_sub, "metadata.rds"), what = "raw", n = file.info(file.path(d_sub, "metadata.rds"))$size)
+                expect_true(length(got_raw) > 0L && all(got_raw == as.raw(0x5a)))
+                expect_false(file.exists(file.path(d_sub, "expression.h5")))
+            }
+        }
+
+        # Two-process overlapping external replacement stress test during rollback (zero replacements lost)
+        rscript_bin <- file.path(R.home("bin"), "Rscript")
+        if (file.exists(rscript_bin)) {
+            ov_root <- tempfile("p0_overlap_repl_")
+            dir.create(ov_root)
+            on.exit(unlink(ov_root, recursive = TRUE, expand = FALSE), add = TRUE)
+            repl_script <- file.path(ov_root, "replacer.R")
+            writeLines(c(
+                "args <- commandArgs(trailingOnly = TRUE)",
+                "tdir <- args[1]; repl_src <- args[2]; done_f <- args[3]",
+                "mtd <- file.path(tdir, 'metadata.rds'); expr <- file.path(tdir, 'expression.h5')",
+                "deadline <- proc.time()[['elapsed']] + 10",
+                "while (!file.exists(mtd) && proc.time()[['elapsed']] < deadline) Sys.sleep(0.001)",
+                "while (file.exists(mtd) && proc.time()[['elapsed']] < deadline) {}",
+                "ok <- isTRUE(suppressWarnings(file.rename(repl_src, expr)))",
+                "writeLines(if (ok) 'RENAMED' else 'MISS', done_f)"
+            ), repl_script)
+            for (ov_trial in seq_len(6L)) {
+                ov_dir <- file.path(ov_root, paste0("tr_", ov_trial))
+                dir.create(ov_dir)
+                repl_src <- file.path(ov_root, paste0("repl_expr_", ov_trial, ".h5"))
+                writeLines(paste0("external_replacement_", ov_trial), repl_src)
+                repl_id_ov <- ClustAssess:::file_identity_cpp(repl_src)
+                done_f <- file.path(ov_root, paste0("done_", ov_trial))
+                system2(rscript_bin, c("--vanilla", repl_script, ov_dir, repl_src, done_f), wait = FALSE, stdout = FALSE, stderr = FALSE)
+                options(ClustAssess._test_ov_dir = ov_dir, ClustAssess._test_ov_hits = 0L)
+                trace(
+                    ClustAssess:::finalize_staged_file,
+                    tracer = quote({
+                        h <- getOption("ClustAssess._test_ov_hits", 0L) + 1L
+                        options(ClustAssess._test_ov_hits = h)
+                        if (h == 3L) {
+                            writeLines("late_app_collision", file.path(getOption("ClustAssess._test_ov_dir"), "app.R"))
+                        }
+                    }),
+                    print = FALSE
+                )
+                tryCatch(
+                    expect_error(
+                        suppressMessages(capture.output(write_shiny_app(expr_e2e, metadata = NULL, clustassess_object = NULL, project_folder = ov_dir, prompt_feature_choice = FALSE))),
+                        "already exists"
+                    ),
+                    finally = {
+                        suppressMessages(untrace(ClustAssess:::finalize_staged_file))
+                        options(ClustAssess._test_ov_dir = NULL, ClustAssess._test_ov_hits = NULL)
+                    }
+                )
+                dl <- proc.time()[["elapsed"]] + 10
+                while (!file.exists(done_f) && proc.time()[["elapsed"]] < dl) Sys.sleep(0.01)
+                Sys.sleep(0.02)
+                if (identical(readLines(done_f)[1], "RENAMED")) {
+                    # Replacement must survive either at expression.h5 or preserved alongside (zero data loss)
+                    cand_files <- list.files(ov_dir, pattern = "^expression\\.h5", full.names = TRUE)
+                    expect_true(length(cand_files) >= 1L)
+                    found_repl <- any(vapply(cand_files, function(f) identical(ClustAssess:::file_identity_cpp(f), repl_id_ov), logical(1)))
+                    expect_true(found_repl)
+                }
+            }
+        }
+
+        # Synchronized two-process concurrent app exports: directory-locked publication preserves the winning export cleanly
+        rscript_bin <- file.path(R.home("bin"), "Rscript")
+        if (file.exists(rscript_bin)) {
+            conc_root <- tempfile("p0_conc_")
+            dir.create(conc_root)
+            on.exit(unlink(conc_root, recursive = TRUE, expand = FALSE), add = TRUE)
+            expr_rds <- file.path(conc_root, "expr.rds")
+            saveRDS(expr_e2e, expr_rds)
+            worker_script <- file.path(conc_root, "worker.R")
+            writeLines(c(
+                "args <- commandArgs(trailingOnly = TRUE)",
+                "lib_paths <- strsplit(args[1], .Platform$path.sep, fixed = TRUE)[[1]]",
+                ".libPaths(c(lib_paths, .libPaths()))",
+                "suppressPackageStartupMessages(library(ClustAssess))",
+                "expr <- readRDS(args[2])",
+                "out_dir <- args[3]",
+                "ready_file <- args[4]",
+                "go_file <- args[5]",
+                "status_file <- args[6]",
+                "writeLines('ready', ready_file)",
+                "while (!file.exists(go_file)) Sys.sleep(0.005)",
+                "ok <- tryCatch({",
+                "    suppressMessages(capture.output(write_shiny_app(expr, metadata = NULL, clustassess_object = NULL, project_folder = out_dir, prompt_feature_choice = FALSE)))",
+                "    TRUE",
+                "}, error = function(e) FALSE)",
+                "writeLines(if (ok) 'OK' else 'ERR', status_file)"
+            ), worker_script)
+            lib_arg <- paste(.libPaths(), collapse = .Platform$path.sep)
+            for (trial in seq_len(4L)) {
+                tdir <- file.path(conc_root, paste0("t", trial))
+                dir.create(tdir)
+                r1 <- file.path(conc_root, paste0("ready1_", trial))
+                r2 <- file.path(conc_root, paste0("ready2_", trial))
+                go <- file.path(conc_root, paste0("go_", trial))
+                s1 <- file.path(conc_root, paste0("stat1_", trial))
+                s2 <- file.path(conc_root, paste0("stat2_", trial))
+                system2(rscript_bin, c("--vanilla", worker_script, lib_arg, expr_rds, tdir, r1, go, s1), wait = FALSE, stdout = FALSE, stderr = FALSE)
+                system2(rscript_bin, c("--vanilla", worker_script, lib_arg, expr_rds, tdir, r2, go, s2), wait = FALSE, stdout = FALSE, stderr = FALSE)
+                deadline <- proc.time()[["elapsed"]] + 30
+                while ((!file.exists(r1) || !file.exists(r2)) && proc.time()[["elapsed"]] < deadline) Sys.sleep(0.01)
+                writeLines("go", go)
+                while ((!file.exists(s1) || !file.exists(s2)) && proc.time()[["elapsed"]] < deadline) Sys.sleep(0.02)
+                Sys.sleep(0.05)
+                st <- c(readLines(s1), readLines(s2))
+                expect_identical(sum(st == "OK"), 1L)
+                expect_identical(sum(st == "ERR"), 1L)
+                expect_setequal(list.files(tdir, all.files = TRUE, no.. = TRUE), c("metadata.rds", "expression.h5", "app.R"))
+                expect_true(is.list(readRDS(file.path(tdir, "metadata.rds"))))
+                expect_equal(length(rhdf5::h5read(file.path(tdir, "expression.h5"), "cells")), ncol(expr_e2e))
+            }
+        }
+
+        # P1: Hard-link fallback (O_CREAT | O_EXCL) never overwrites or deletes competing file
+        dir_fb <- tempfile("p1_fallback_")
+        dir.create(dir_fb)
+        on.exit(unlink(dir_fb, recursive = TRUE, expand = FALSE), add = TRUE)
+        fb_src <- file.path(dir_fb, "src.txt")
+        fb_dst <- file.path(dir_fb, "dst.txt")
+        writeLines("new_data", fb_src)
+        writeLines("existing_data", fb_dst)
+        dst_id_before <- ClustAssess:::file_identity_cpp(fb_dst)
+        fb_res <- ClustAssess:::exclusive_copy_file_cpp(fb_src, fb_dst)
+        expect_identical(fb_res$status, "exists")
+        expect_identical(readLines(fb_dst), "existing_data")
+        expect_identical(ClustAssess:::file_identity_cpp(fb_dst), dst_id_before)
+        # Fresh copy via fallback succeeds, pins inode against byte-identical delete+recreate, and releases cleanly
+        fb_fresh <- file.path(dir_fb, "fresh.txt")
+        fb_ok <- ClustAssess:::exclusive_copy_file_cpp(fb_src, fb_fresh)
+        expect_identical(fb_ok$status, "ok")
+        expect_identical(ClustAssess:::file_identity_cpp(fb_fresh), fb_ok$id)
+        expect_true(inherits(fb_ok$pin, "externalptr"))
+        expect_true(ClustAssess:::unlink_if_same_file_cpp(fb_fresh, fb_ok$id))
+        expect_false(file.exists(fb_fresh))
+        ClustAssess:::release_pinned_file_cpp(fb_ok$pin)
+        expect_no_error(ClustAssess:::release_pinned_file_cpp(fb_ok$pin))
+        expect_no_error(ClustAssess:::release_pinned_file_cpp(NULL))
+
+        # O(1) destination repin via pin_file_cpp(dst, expected_id) matches hard-linked inode and rejects different files
+        repin_src <- file.path(dir_fb, "repin_src.txt")
+        repin_dst <- file.path(dir_fb, "repin_dst.txt")
+        repin_other <- file.path(dir_fb, "repin_other.txt")
+        writeLines("repin_payload", repin_src)
+        writeLines("repin_payload", repin_other)
+        p_src_id <- ClustAssess:::file_identity_cpp(repin_src)
+        expect_identical(length(p_src_id), 6L)
+        if (isTRUE(suppressWarnings(file.link(repin_src, repin_dst)))) {
+            p_dst <- ClustAssess:::pin_file_cpp(repin_dst, p_src_id)
+            expect_identical(p_dst$status, "ok")
+            expect_identical(p_dst$id, p_src_id)
+            expect_true(inherits(p_dst$pin, "externalptr"))
+            ClustAssess:::release_pinned_file_cpp(p_dst$pin)
+        }
+        p_other <- ClustAssess:::pin_file_cpp(repin_other, p_src_id)
+        expect_identical(p_other$status, "error")
+        expect_identical(ClustAssess:::pin_file_cpp(repin_src, "bad")$status, "error")
+
+        # Independent writer replacing or removing dst between file.link and verify_hardlink_pin_cpp fails closed and preserves replacement
+        for (fn_kind in c("write_objects", "write_shiny_app")) {
+            for (action in c("replace", "remove")) {
+                dir_race_pin <- tempfile(paste0("p15_race_", fn_kind, "_", action, "_"))
+                dir.create(dir_race_pin)
+                on.exit(unlink(dir_race_pin, recursive = TRUE, expand = FALSE), add = TRUE)
+                local({
+                    orig_ver <- ClustAssess:::verify_hardlink_pin_cpp
+                    testthat::local_mocked_bindings(
+                        verify_hardlink_pin_cpp = function(dst, expected_id, src_pin_ptr) {
+                            if (identical(basename(dst), "metadata.rds")) {
+                                unlink(dst, expand = FALSE)
+                                if (identical(action, "replace")) {
+                                    writeLines("independent_metadata_replacement", dst)
+                                }
+                            }
+                            orig_ver(dst, expected_id, src_pin_ptr)
+                        },
+                        .package = "ClustAssess"
+                    )
+                    expect_error(
+                        suppressMessages(capture.output(
+                            if (identical(fn_kind, "write_shiny_app")) {
+                                write_shiny_app(expr_e2e, metadata = NULL, clustassess_object = NULL, project_folder = dir_race_pin, prompt_feature_choice = FALSE)
+                            } else {
+                                write_objects(NULL, expr_e2e, NULL, project_folder = dir_race_pin)
+                            }
+                        )),
+                        "Failed to finalize"
+                    )
+                })
+                if (identical(action, "replace")) {
+                    expect_identical(list.files(dir_race_pin, all.files = TRUE, no.. = TRUE), "metadata.rds")
+                    expect_identical(readLines(file.path(dir_race_pin, "metadata.rds")), "independent_metadata_replacement")
+                } else {
+                    expect_identical(list.files(dir_race_pin, all.files = TRUE, no.. = TRUE), character(0))
+                }
+            }
+
+            # Failed destination verification on an owned hard-link cleans up dst + prior files so immediate retry succeeds
+            dir_repin_fail <- tempfile(paste0("p15_repin_fail_", fn_kind, "_"))
+            dir.create(dir_repin_fail)
+            on.exit(unlink(dir_repin_fail, recursive = TRUE, expand = FALSE), add = TRUE)
+            local({
+                orig_ver <- ClustAssess:::verify_hardlink_pin_cpp
+                testthat::local_mocked_bindings(
+                    verify_hardlink_pin_cpp = function(dst, expected_id, src_pin_ptr) {
+                        if (identical(basename(dst), "expression.h5")) {
+                            return(list(status = "error", message = "simulated verification failure"))
+                        }
+                        orig_ver(dst, expected_id, src_pin_ptr)
+                    },
+                    .package = "ClustAssess"
+                )
+                expect_error(
+                    suppressMessages(capture.output(
+                        if (identical(fn_kind, "write_shiny_app")) {
+                            write_shiny_app(expr_e2e, metadata = NULL, clustassess_object = NULL, project_folder = dir_repin_fail, prompt_feature_choice = FALSE)
+                        } else {
+                            write_objects(NULL, expr_e2e, NULL, project_folder = dir_repin_fail)
+                        }
+                    )),
+                    "Failed to finalize"
+                )
+            })
+            expect_identical(list.files(dir_repin_fail, all.files = TRUE, no.. = TRUE), character(0))
+            suppressMessages(capture.output(
+                if (identical(fn_kind, "write_shiny_app")) {
+                    write_shiny_app(expr_e2e, metadata = NULL, clustassess_object = NULL, project_folder = dir_repin_fail, prompt_feature_choice = FALSE)
+                } else {
+                    write_objects(NULL, expr_e2e, NULL, project_folder = dir_repin_fail)
+                }
+            ))
+            expected_files <- if (identical(fn_kind, "write_shiny_app")) {
+                c("metadata.rds", "expression.h5", "app.R")
+            } else {
+                c("metadata.rds", "expression.h5")
+            }
+            expect_setequal(list.files(dir_repin_fail, all.files = TRUE, no.. = TRUE), expected_files)
+        }
+
+        # Failed pin acquisition (reopen denied via umask 0444 on Unix) fails closed and cleans up owned partial copy
+        if (.Platform$OS.type == "unix" && is.function(Sys.umask)) {
+            dir_pinfail <- tempfile("p10_pinfail_")
+            dir.create(dir_pinfail)
+            on.exit(unlink(dir_pinfail, recursive = TRUE, expand = FALSE), add = TRUE)
+            pf_src <- file.path(dir_pinfail, "src.txt")
+            pf_dst <- file.path(dir_pinfail, "dst.txt")
+            writeLines("pinfail_payload", pf_src)
+            old_um <- Sys.umask("0444")
+            pf_res <- tryCatch(
+                ClustAssess:::exclusive_copy_file_cpp(pf_src, pf_dst),
+                finally = Sys.umask(old_um)
+            )
+            expect_identical(pf_res$status, "error")
+            expect_true(file.exists(pf_src))
+            expect_false(file.exists(pf_dst))
+
+            # End-to-end write_objects / write_shiny_app fail closed when copy-fallback cannot pin destination
+            for (fn_kind in c("write_objects", "write_shiny_app")) {
+                dir_pf_e2e <- tempfile(paste0("p10_pf_e2e_", fn_kind, "_"))
+                dir.create(dir_pf_e2e)
+                on.exit(unlink(dir_pf_e2e, recursive = TRUE, expand = FALSE), add = TRUE)
+                local({
+                    saved_um <- NULL
+                    orig_copy <- ClustAssess:::exclusive_copy_file_cpp
+                    testthat::local_mocked_bindings(
+                        file.link = function(from, to) {
+                            if (identical(basename(to), "expression.h5")) {
+                                saved_um <<- Sys.umask("0444")
+                            }
+                            FALSE
+                        },
+                        .package = "base"
+                    )
+                    testthat::local_mocked_bindings(
+                        exclusive_copy_file_cpp = function(src, dst) {
+                            on.exit({
+                                if (!is.null(saved_um)) {
+                                    Sys.umask(saved_um)
+                                    saved_um <<- NULL
+                                }
+                            }, add = TRUE)
+                            orig_copy(src, dst)
+                        },
+                        .package = "ClustAssess"
+                    )
+                    expect_error(
+                        suppressMessages(capture.output(
+                            if (identical(fn_kind, "write_shiny_app")) {
+                                write_shiny_app(expr_e2e, metadata = NULL, clustassess_object = NULL, project_folder = dir_pf_e2e, prompt_feature_choice = FALSE)
+                            } else {
+                                write_objects(NULL, expr_e2e, NULL, project_folder = dir_pf_e2e)
+                            }
+                        )),
+                        "Failed to finalize"
+                    )
+                })
+                expect_identical(list.files(dir_pf_e2e, all.files = TRUE, no.. = TRUE), character(0))
+            }
+        }
+
+        # finalize_staged_file rejects any copy result returning status = "ok" with a NULL pin without deleting unpinned destination
+        dir_nullpin <- tempfile("p10_nullpin_")
+        dir.create(dir_nullpin)
+        on.exit(unlink(dir_nullpin, recursive = TRUE, expand = FALSE), add = TRUE)
+        local({
+            orig_copy <- ClustAssess:::exclusive_copy_file_cpp
+            testthat::local_mocked_bindings(
+                file.link = function(from, to) FALSE,
+                .package = "base"
+            )
+            testthat::local_mocked_bindings(
+                exclusive_copy_file_cpp = function(src, dst) {
+                    if (identical(basename(dst), "expression.h5")) {
+                        writeLines("external_unpinned", dst)
+                        return(list(status = "ok", id = ClustAssess:::file_identity_cpp(dst), pin = NULL))
+                    }
+                    orig_copy(src, dst)
+                },
+                .package = "ClustAssess"
+            )
+            expect_error(
+                suppressMessages(capture.output(write_objects(NULL, expr_e2e, NULL, project_folder = dir_nullpin))),
+                "Failed to finalize"
+            )
+        })
+        expect_false(file.exists(file.path(dir_nullpin, "metadata.rds")))
+        expect_identical(readLines(file.path(dir_nullpin, "expression.h5")), "external_unpinned")
+
+        # Sustained zero-free-descriptor exhaustion during rollback cleans up cleanly (hard-link & copy-fallback) so immediate retry succeeds
+        rscript_bin <- file.path(R.home("bin"), "Rscript")
+        if (.Platform$OS.type == "unix" && file.exists(rscript_bin)) {
+            fd_root <- tempfile("p11_fd_exhaust_")
+            dir.create(fd_root)
+            on.exit(unlink(fd_root, recursive = TRUE, expand = FALSE), add = TRUE)
+            expr_fd_rds <- file.path(fd_root, "expr.rds")
+            saveRDS(expr_e2e, expr_fd_rds)
+            fd_script <- file.path(fd_root, "fd_worker.R")
+            writeLines(c(
+                "args <- commandArgs(trailingOnly = TRUE)",
+                "lib_paths <- strsplit(args[1], .Platform$path.sep, fixed = TRUE)[[1]]",
+                ".libPaths(c(lib_paths, .libPaths()))",
+                "suppressPackageStartupMessages(library(ClustAssess))",
+                "expr <- readRDS(args[2])",
+                "root <- args[3]",
+                "dummy <- file.path(root, 'dummy.txt')",
+                "writeLines('x', dummy)",
+                "for (mode in c('hardlink', 'copy_fallback')) {",
+                "    for (fn_kind in c('write_objects', 'write_shiny_app')) {",
+                "        tdir <- file.path(root, paste0(mode, '_', fn_kind))",
+                "        dir.create(tdir)",
+                "        held <- list()",
+                "        hits <- 0L",
+                "        exhaust_fds <- function() {",
+                "            repeat {",
+                "                res <- ClustAssess:::pin_file_cpp(dummy)",
+                "                if (!identical(res$status, 'ok')) break",
+                "                held[[length(held) + 1L]] <<- res$pin",
+                "            }",
+                "        }",
+                "        release_held <- function() {",
+                "            for (p in held) ClustAssess:::release_pinned_file_cpp(p)",
+                "            held <<- list()",
+                "        }",
+                "        options(ClustAssess._fd_exhaust = exhaust_fds, ClustAssess._fd_hits = 0L)",
+                "        suppressMessages(trace(",
+                "            ClustAssess:::finalize_staged_file,",
+                "            exit = quote({",
+                "                h <- getOption('ClustAssess._fd_hits', 0L) + 1L",
+                "                options(ClustAssess._fd_hits = h)",
+                "                if (h == 1L) getOption('ClustAssess._fd_exhaust')()",
+                "            }),",
+                "            print = FALSE",
+                "        ))",
+                "        run_once <- function() {",
+                "            if (identical(fn_kind, 'write_shiny_app')) {",
+                "                suppressMessages(capture.output(write_shiny_app(expr, metadata = NULL, clustassess_object = NULL, project_folder = tdir, prompt_feature_choice = FALSE)))",
+                "            } else {",
+                "                suppressMessages(capture.output(write_objects(NULL, expr, NULL, project_folder = tdir)))",
+                "            }",
+                "        }",
+                "        err_seen <- FALSE",
+                "        n_held <- 0L",
+                "        tryCatch(local({",
+                "            if (identical(mode, 'copy_fallback')) {",
+                "                testthat::local_mocked_bindings(file.link = function(from, to) FALSE, .package = 'base')",
+                "            }",
+                "            tryCatch(run_once(), error = function(e) { err_seen <<- TRUE })",
+                "        }), finally = {",
+                "            n_held <- length(held)",
+                "            release_held()",
+                "            suppressMessages(untrace(ClustAssess:::finalize_staged_file))",
+                "            options(ClustAssess._fd_exhaust = NULL, ClustAssess._fd_hits = NULL)",
+                "        })",
+                "        stopifnot(err_seen, n_held > 0L, n_held <= 256L)",
+                "        leftovers <- list.files(tdir, all.files = TRUE, no.. = TRUE)",
+                "        if (length(leftovers) != 0L) stop(paste('Leftovers:', mode, fn_kind, paste(leftovers, collapse = ',')))",
+                "        local({",
+                "            if (identical(mode, 'copy_fallback')) {",
+                "                testthat::local_mocked_bindings(file.link = function(from, to) FALSE, .package = 'base')",
+                "            }",
+                "            run_once()",
+                "        })",
+                "        expected <- if (identical(fn_kind, 'write_shiny_app')) c('metadata.rds', 'expression.h5', 'app.R') else c('metadata.rds', 'expression.h5')",
+                "        got <- list.files(tdir, all.files = TRUE, no.. = TRUE)",
+                "        if (!setequal(got, expected)) stop(paste('Retry mismatch:', mode, fn_kind, paste(got, collapse = ',')))",
+                "    }",
+                "}",
+                "# Also test sustained exhaustion right between file.link() and verify_hardlink_pin_cpp() (both passing and forced-fail verification)",
+                "for (fn_kind in c('write_objects', 'write_shiny_app')) {",
+                "    for (force_fail in c(FALSE, TRUE)) {",
+                "        tdir <- file.path(root, paste0('prever_', fn_kind, '_', force_fail))",
+                "        dir.create(tdir)",
+                "        held <- list()",
+                "        exhaust_fds <- function() {",
+                "            repeat {",
+                "                res <- ClustAssess:::pin_file_cpp(dummy)",
+                "                if (!identical(res$status, 'ok')) break",
+                "                held[[length(held) + 1L]] <<- res$pin",
+                "            }",
+                "        }",
+                "        release_held <- function() {",
+                "            for (p in held) ClustAssess:::release_pinned_file_cpp(p)",
+                "            held <<- list()",
+                "        }",
+                "        run_once <- function() {",
+                "            if (identical(fn_kind, 'write_shiny_app')) {",
+                "                suppressMessages(capture.output(write_shiny_app(expr, metadata = NULL, clustassess_object = NULL, project_folder = tdir, prompt_feature_choice = FALSE)))",
+                "            } else {",
+                "                suppressMessages(capture.output(write_objects(NULL, expr, NULL, project_folder = tdir)))",
+                "            }",
+                "        }",
+                "        err_seen <- FALSE",
+                "        n_held <- 0L",
+                "        orig_ver <- ClustAssess:::verify_hardlink_pin_cpp",
+                "        tryCatch(local({",
+                "            testthat::local_mocked_bindings(",
+                "                verify_hardlink_pin_cpp = function(dst, expected_id, src_pin_ptr) {",
+                "                    if (identical(basename(dst), 'metadata.rds')) {",
+                "                        exhaust_fds()",
+                "                        if (force_fail) return(list(status = 'error', message = 'forced fail at 0 fds'))",
+                "                    }",
+                "                    orig_ver(dst, expected_id, src_pin_ptr)",
+                "                },",
+                "                .package = 'ClustAssess'",
+                "            )",
+                "            tryCatch(run_once(), error = function(e) { err_seen <<- TRUE })",
+                "        }), finally = {",
+                "            n_held <- length(held)",
+                "            release_held()",
+                "        })",
+                "        stopifnot(err_seen, n_held > 0L, n_held <= 256L)",
+                "        leftovers <- list.files(tdir, all.files = TRUE, no.. = TRUE)",
+                "        if (length(leftovers) != 0L) stop(paste('Pre-ver leftovers:', fn_kind, force_fail, paste(leftovers, collapse = ',')))",
+                "        run_once()",
+                "        expected <- if (identical(fn_kind, 'write_shiny_app')) c('metadata.rds', 'expression.h5', 'app.R') else c('metadata.rds', 'expression.h5')",
+                "        got <- list.files(tdir, all.files = TRUE, no.. = TRUE)",
+                "        if (!setequal(got, expected)) stop(paste('Pre-ver retry mismatch:', fn_kind, force_fail, paste(got, collapse = ',')))",
+                "    }",
+                "}",
+                "cat('FD_EXHAUST_OK\\n')"
+            ), fd_script)
+            lib_arg <- paste(.libPaths(), collapse = .Platform$path.sep)
+            cmd_sh <- sprintf("ulimit -n 256 && exec %s --vanilla %s %s %s %s",
+                              shQuote(rscript_bin), shQuote(fd_script),
+                              shQuote(lib_arg), shQuote(expr_fd_rds), shQuote(fd_root))
+            out_fd <- system2("sh", c("-c", shQuote(cmd_sh)), stdout = TRUE, stderr = TRUE)
+            expect_true(any(grepl("FD_EXHAUST_OK", out_fd, fixed = TRUE)), info = paste(out_fd, collapse = "\n"))
+        }
+
+        # Byte-identical delete+recreate during rollback (both write_shiny_app and write_objects, hard-link and copy-fallback)
+        for (mode in c("hardlink", "copy_fallback")) {
+            for (fn_kind in c("write_shiny_app", "write_objects")) {
+                for (trial in seq_len(6L)) {
+                    bi_dir <- tempfile(paste0("p9_bi_", mode, "_", fn_kind, "_", trial, "_"))
+                    dir.create(bi_dir)
+                    on.exit(unlink(bi_dir, recursive = TRUE, expand = FALSE), add = TRUE)
+                    options(
+                        ClustAssess._test_bi_dir = bi_dir,
+                        ClustAssess._test_bi_hits = 0L,
+                        ClustAssess._test_bi_kind = fn_kind
+                    )
+                    trace(
+                        ClustAssess:::finalize_staged_file,
+                        exit = quote({
+                            h <- getOption("ClustAssess._test_bi_hits", 0L) + 1L
+                            options(ClustAssess._test_bi_hits = h)
+                            if (h == 1L) {
+                                d <- getOption("ClustAssess._test_bi_dir")
+                                mtd_p <- file.path(d, "metadata.rds")
+                                raw_bytes <- readBin(mtd_p, "raw", n = file.info(mtd_p)$size)
+                                unlink(mtd_p, expand = FALSE)
+                                writeBin(raw_bytes, mtd_p)
+                                late_target <- if (identical(getOption("ClustAssess._test_bi_kind"), "write_shiny_app")) {
+                                    "app.R"
+                                } else {
+                                    "expression.h5"
+                                }
+                                writeLines("late_collision", file.path(d, late_target))
+                            }
+                        }),
+                        print = FALSE
+                    )
+                    tryCatch({
+                        if (identical(mode, "copy_fallback")) {
+                            testthat::local_mocked_bindings(
+                                file.link = function(from, to) FALSE,
+                                .package = "base"
+                            )
+                        }
+                        expect_error(
+                            suppressMessages(capture.output(
+                                if (identical(fn_kind, "write_shiny_app")) {
+                                    write_shiny_app(expr_e2e, metadata = NULL, clustassess_object = NULL, project_folder = bi_dir, prompt_feature_choice = FALSE)
+                                } else {
+                                    write_objects(NULL, expr_e2e, NULL, project_folder = bi_dir)
+                                }
+                            )),
+                            "already exists"
+                        )
+                    }, finally = {
+                        suppressMessages(untrace(ClustAssess:::finalize_staged_file))
+                        options(
+                            ClustAssess._test_bi_dir = NULL,
+                            ClustAssess._test_bi_hits = NULL,
+                            ClustAssess._test_bi_kind = NULL
+                        )
+                    })
+                    mtd_after <- file.path(bi_dir, "metadata.rds")
+                    expect_true(file.exists(mtd_after))
+                    expect_true(is.list(readRDS(mtd_after)))
+                    if (identical(fn_kind, "write_shiny_app")) {
+                        expect_identical(readLines(file.path(bi_dir, "app.R")), "late_collision")
+                        expect_false(file.exists(file.path(bi_dir, "expression.h5")))
+                    } else {
+                        expect_identical(readLines(file.path(bi_dir, "expression.h5")), "late_collision")
+                    }
+                }
+            }
+        }
+
+        # Simulated file.link failure with racing file created right before exclusive_copy_file_cpp
+        dir_fb_race <- tempfile("p1_fb_race_")
+        dir.create(dir_fb_race)
+        on.exit(unlink(dir_fb_race, recursive = TRUE, expand = FALSE), add = TRUE)
+        local({
+            orig_copy <- ClustAssess:::exclusive_copy_file_cpp
+            testthat::local_mocked_bindings(
+                file.link = function(from, to) FALSE,
+                .package = "base"
+            )
+            testthat::local_mocked_bindings(
+                exclusive_copy_file_cpp = function(src, dst) {
+                    if (identical(basename(dst), "expression.h5")) {
+                        writeLines("racing_competitor", dst)
+                    }
+                    orig_copy(src, dst)
+                },
+                .package = "ClustAssess"
+            )
+            expect_error(
+                suppressMessages(capture.output(write_objects(NULL, expr_e2e, NULL, project_folder = dir_fb_race))),
+                "already exists"
+            )
+        })
+        expect_false(file.exists(file.path(dir_fb_race, "metadata.rds")))
+        expect_identical(readLines(file.path(dir_fb_race, "expression.h5")), "racing_competitor")
+
+        # Independent nested write_objects() inside custom summary_function is never rolled back when outer write_shiny_app fails
+        dir_outer <- tempfile("p1_outer_")
+        dir_side <- tempfile("p1_side_")
+        dir.create(dir_outer)
+        dir.create(dir_side)
+        on.exit(unlink(c(dir_outer, dir_side), recursive = TRUE, expand = FALSE), add = TRUE)
+        side_calls <- 0L
+        nested_summary <- function(x) {
+            side_calls <<- side_calls + 1L
+            if (side_calls == 1L) {
+                suppressMessages(capture.output(write_objects(NULL, expr_e2e, NULL, project_folder = dir_side)))
+                return(stats::median(x))
+            }
+            stop("outer_fail")
+        }
+        expect_error(
+            suppressMessages(capture.output(write_shiny_app(
+                expr_e2e, metadata = NULL, clustassess_object = ca_e2e,
+                project_folder = dir_outer, summary_function = nested_summary,
+                prompt_feature_choice = FALSE
+            ))),
+            "outer_fail"
+        )
+        expect_identical(list.files(dir_outer, all.files = TRUE, no.. = TRUE), character(0))
+        expect_true(all(c("metadata.rds", "expression.h5") %in% list.files(dir_side)))
+
+        # P1: dgCMatrix and dgeMatrix PCA embeddings serialize cleanly to HDF5 and import into Seurat
+        for (mat_kind in c("dgCMatrix", "dgeMatrix")) {
+            mp_fn <- if (mat_kind == "dgCMatrix") {
+                function(m) Matrix::Matrix(stats::prcomp(m, rank. = 3)$x, sparse = TRUE)
+            } else {
+                function(m) methods::as(methods::as(methods::as(stats::prcomp(m, rank. = 3)$x, "dMatrix"), "generalMatrix"), "unpackedMatrix")
+            }
+            ca_mat_emb <- suppressWarnings(automatic_stability_assessment(
+                expression_matrix = expr_e2e,
+                n_repetitions = 2,
+                seed_sequence = c(1L, 101L),
+                n_neigh_sequence = 5L,
+                resolution_sequence = 0.8,
+                features_sets = list(all = rownames(expr_e2e)),
+                steps = list(all = 12L),
+                n_top_configs = 1L,
+                matrix_processing = mp_fn,
+                algorithm_dim_reduction = 7,
+                algorithm_graph_construct = 7,
+                algorithms_clustering_assessment = 7,
+                umap_arguments = umap_fast,
+                save_temp = FALSE,
+                verbose = FALSE
+            ))
+            dir_mat_emb <- tempfile(paste0("p1_mat_emb_", mat_kind, "_"))
+            dir.create(dir_mat_emb)
+            on.exit(unlink(dir_mat_emb, recursive = TRUE, expand = FALSE), add = TRUE)
+            suppressMessages(capture.output(
+                write_shiny_app(expr_e2e, metadata = NULL, clustassess_object = ca_mat_emb, project_folder = dir_mat_emb, prompt_feature_choice = FALSE)
+            ))
+            expect_true(all(c("metadata.rds", "expression.h5", "stability.h5", "app.R") %in% list.files(dir_mat_emb)))
+            if (requireNamespace("Seurat", quietly = TRUE) && requireNamespace("SeuratObject", quietly = TRUE)) {
+                so_mat <- suppressWarnings(create_seurat_object_from_clustassess_app(dir_mat_emb, "all", "12", "Leiden_igraph"))
+                expect_equal(ncol(Seurat::Embeddings(so_mat, "pca")), 3L)
+            }
+        }
+
+        # P1: Reserved feature-set names & HDF5 path aliases ('cells', 'cells/', 'cells//', '/cells', 'a/b', '.') rejected in pipeline & exporter
+        for (bad_nm in c("cells", "cells/", "cells//", "/cells", "a/b", ".", "..", " cells ")) {
+            expect_error(
+                automatic_stability_assessment(
+                    expr_e2e, n_repetitions = 1, n_neigh_sequence = 5, resolution_sequence = 0.5,
+                    features_sets = stats::setNames(list(rownames(expr_e2e)), bad_nm),
+                    steps = stats::setNames(list(12L), bad_nm), verbose = FALSE
+                ),
+                "reserved|path separators"
+            )
+            ca_bad_nm <- ca_e2e
+            names(ca_bad_nm$feature_stability$by_steps) <- bad_nm
+            names(ca_bad_nm$feature_stability$incremental) <- bad_nm
+            names(ca_bad_nm$feature_stability$embedding_list) <- bad_nm
+            names(ca_bad_nm)[names(ca_bad_nm) == "all"] <- bad_nm
+            dir_nm_bad <- tempfile("p1_nm_reserved_")
+            dir.create(dir_nm_bad)
+            on.exit(unlink(dir_nm_bad, recursive = TRUE, expand = FALSE), add = TRUE)
+            expect_error(
+                suppressMessages(capture.output(write_objects(ca_bad_nm, expr_e2e, NULL, project_folder = dir_nm_bad))),
+                "reserved|path separators"
+            )
+        }
+
+        # Duplicate top-level feature-set names in clustassess_object rejected before setdiff deduplication
+        ca_dup_top <- ca_e2e
+        ca_dup_top <- c(ca_dup_top, list(all = ca_e2e$all))
+        dir_dup_top <- tempfile("p1_dup_top_")
+        dir.create(dir_dup_top)
+        on.exit(unlink(dir_dup_top, recursive = TRUE, expand = FALSE), add = TRUE)
+        expect_error(
+            suppressMessages(capture.output(write_objects(ca_dup_top, expr_e2e, NULL, project_folder = dir_dup_top))),
+            "unique non-empty names"
+        )
+    }
 })

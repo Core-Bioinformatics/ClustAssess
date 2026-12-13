@@ -121,7 +121,7 @@ and the cells on the columns.</p></dd>
 
 <dt id="arg-n-repetitions">n_repetitions<a class="anchor" aria-label="anchor" href="#arg-n-repetitions"></a></dt>
 <dd><p>The number of repetitions of applying the pipeline with
-different seeds; ignored if seed_sequence is provided by the user. Defaults to <code>100</code>.</p></dd>
+different seeds; ignored if <code>seed_sequence</code> is provided by the user.</p></dd>
 
 
 <dt id="arg-n-neigh-sequence">n_neigh_sequence<a class="anchor" aria-label="anchor" href="#arg-n-neigh-sequence"></a></dt>
@@ -273,11 +273,12 @@ belongs to the winning PCA or UMAP representation. Defaults to <code>TRUE</code>
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
-    <p>A list having two fields:</p><ul><li><p>all - a list that contains, for each clustering method and each resolution
-value, the EC consistency between the partitions obtained by changing the seed</p></li>
-<li><p>filtered - similar to <code>all</code>, but for each configuration, we determine the
-number of clusters that appears the most and use only the partitions with this
-size</p></li>
+    <p>A list with class <code>"ClustAssess"</code> containing:</p><ul><li><p><code>feature_stability</code> - dimensionality-reduction stability summaries (<code>by_steps</code>,
+<code>incremental</code>, and <code>embedding_list</code>) across feature sets and subset sizes.</p></li>
+<li><p>One named entry per feature set in <code>features_sets</code>, containing the top
+<code>n_top_configs</code> selected feature-size configurations (each with <code>pca</code>, <code>umap</code>
+when <code>compute_umap_embeddings = TRUE</code>, <code>stable_config</code>, <code>nn_conn_comps</code>,
+<code>nn_stability</code>, <code>adj_matrix</code>, and <code>clustering_stability</code>) plus <code>feature_list</code>.</p></li>
 </ul></div>
     <div class="section level2">
     <h2 id="details">Details<a class="anchor" aria-label="anchor" href="#details"></a></h2>
@@ -298,6 +299,10 @@ This representative-graph rule is a workflow policy, not a claim that the
 chosen embedding is uniquely optimal. The <code>feature_stability$embedding_list</code>
 entries remain the original feature-stage plotting embeddings; only the
 selected configuration's <code>umap</code> is replaced by a winning graph's embedding.</p>
+<p>Native C Leiden (<code>clustering_algorithm = 7</code>, <code>"Leiden_igraph"</code>) restores the
+caller's <code>.Random.seed</code> after each clustering call, whereas <code>leidenbase</code>
+(<code>clustering_algorithm = 6</code>) retains its legacy seeded behavior across multi-start
+draws; both backends produce deterministic results for fixed seeds.</p>
     </div>
 
     <div class="section level2">
@@ -364,4 +369,3 @@ selected configuration's <code>umap</code> is replaced by a winning graph's embe
 
 
   </body></html>
-

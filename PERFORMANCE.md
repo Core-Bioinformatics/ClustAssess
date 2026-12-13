@@ -32,6 +32,10 @@ changes.
   `mean.default()` and a linear-storage sparse fallback for singleton-heavy
   pairs, with `O(p log p)` sorting of distinct pairs in scalar `disjointECSaverage()`).
   Unsupported, mixed-type, or missing-label inputs retain the R pairwise path.
+  Overlapping and hierarchical ECS use sparse `Matrix::Diagonal()` projections
+  and sparse transition matrices to avoid dense $O(n^2)$ diagonal allocations,
+  and power-iteration PPR uses an $\ell_1$ contraction error bound with `prpack`
+  fallback on non-convergence.
 - Automatic SNN pruning (`get_highest_prune_param()`,
   `get_highest_prune_param_embedding()`) and kNN connected-component evolution
   (`get_nn_conn_comps()`) run native C++ disjoint-set searches on CSC /
@@ -78,7 +82,9 @@ changes.
   edges by summing weights (`igraph::as_undirected(mode = "collapse",
   edge.attr.comb = "sum")`). The default objective is `"modularity"` (with
   `"CPM"`, `num_starts`, and `num_iters`/`n_iterations` aliases supported;
-  multi-start keeps the highest-quality partition and restores `.Random.seed`).
+  multi-start keeps the highest-quality partition and restores `.Random.seed`,
+  whereas `clustering_algorithm = 6` (`"Leidenbase"`) retains its legacy seeded
+  RNG behavior across multi-start draws).
 - Direct package `Imports` were reduced from 32 to 16 non-default packages by
   retiring `reshape2` and moving Shiny app, HDF5, enrichment, and Python-Leiden
   packages to `Suggests` with runtime checks. This slims direct `Imports` only;

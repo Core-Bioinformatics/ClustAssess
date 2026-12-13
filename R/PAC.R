@@ -1,20 +1,25 @@
-#' @useDynLib ClustAssess
+#' @useDynLib ClustAssess, .registration = TRUE
 
 calculate_dist <- function(x, dist_method, p = 2) {
     if (dist_method %in% c(
         "euclidean", "maximum", "manhattan", "canberra",
         "binary", "minkowski"
     )) {
+        if (inherits(x, "Matrix")) {
+            x <- as.matrix(x)
+        }
         d <- stats::dist(x, method = dist_method, p = p)
     } else if (dist_method == "pearson") {
         if (ncol(x) < 2L) {
             stop("Pearson distance requires at least 2 features per subsample.")
         }
-        row_sds <- apply(x, 1, stats::sd)
+        x_mat <- as.matrix(x)
+        storage.mode(x_mat) <- "double"
+        row_sds <- matrixStats::rowSds(x_mat)
         if (any(!is.finite(row_sds) | row_sds == 0)) {
             stop("Pearson distance cannot be computed for constant or non-finite sample profiles.")
         }
-        d <- stats::as.dist(1 - stats::cor(t(x), method = "pearson"))
+        d <- stats::as.dist(1 - stats::cor(t(x_mat), method = "pearson"))
     } else {
         stop("Distance measure not recognized. Please choose one of euclidean,
          maximum, canberra, binary, minkowski and pearson")
@@ -96,6 +101,9 @@ consensus_cluster <- function(x, k_min = 3, k_max = 100, n_reps = 100, p_sample 
         !is.numeric(upper_lim) || length(upper_lim) != 1L || !is.finite(upper_lim) ||
         lower_lim < 0 || upper_lim > 1 || lower_lim >= upper_lim) {
         stop("lower_lim and upper_lim must be finite values with 0 <= lower_lim < upper_lim <= 1.")
+    }
+    if (is.null(dim(x)) || length(dim(x)) != 2L || nrow(x) < 2L || ncol(x) < 1L) {
+        stop("x must be a 2D matrix or data.frame with at least 2 samples and 1 feature.")
     }
     has_non_finite <- if (inherits(x, "sparseMatrix")) {
         if ("x" %in% methods::slotNames(x)) any(!is.finite(x@x)) else FALSE

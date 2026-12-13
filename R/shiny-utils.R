@@ -483,34 +483,51 @@ expression_ggplot <- function(embedding, expression, threshold = 0) {
         ggplot2::theme(legend.position = "bottom")
 }
 
+threshold_expression_values <- function(expr_mat, expr_threshold, n_genes, relaxation = 0L) {
+    if (is.null(expr_threshold) || length(expr_threshold) == 0L || is.na(expr_threshold)) {
+        expr_threshold <- 0
+    }
+    if (is.null(relaxation) || length(relaxation) == 0L || is.na(relaxation)) {
+        relaxation <- 0L
+    }
+    if (n_genes > 1L) {
+        return(matrixStats::colSums2(expr_mat > expr_threshold) >= (n_genes - relaxation))
+    }
+    if (expr_threshold > 0) {
+        return(as.logical(expr_mat > expr_threshold))
+    }
+    expr_mat
+}
+
+continuous_color_domain <- function(values, value_cap = NULL, expand_constant = TRUE) {
+    finite_vals <- values[is.finite(values)]
+    if (length(finite_vals) == 0L) {
+        return(c(0, 1))
+    }
+    observed_min <- min(finite_vals)
+    observed_max <- max(finite_vals)
+    domain <- if (!is.null(value_cap) && !all(is.na(value_cap))) {
+        cap <- if (length(value_cap) == 1L) c(observed_min, value_cap) else value_cap[1:2]
+        if (any(!is.finite(cap))) {
+            cap <- c(observed_min, observed_max)
+        }
+        sort(as.numeric(cap))
+    } else {
+        c(observed_min, observed_max)
+    }
+    if (isTRUE(expand_constant) && domain[2] == domain[1]) {
+        bump <- if (domain[1] == 0) 1 else abs(domain[1]) * 0.05
+        domain[2] <- domain[1] + bump
+    }
+    domain
+}
+
 continuous_legend_breaks <- function(values,
                                      nvalues_cont = 4,
                                      value_cap = NULL,
                                      digits = 4) {
     nvalues_cont <- max(2, as.integer(nvalues_cont))
-
-    if (!is.null(value_cap) && !all(is.na(value_cap))) {
-        observed_min <- min(values, na.rm = TRUE)
-        observed_max <- max(values, na.rm = TRUE)
-
-        if (length(value_cap) == 1) {
-            value_cap <- c(observed_min, value_cap)
-        } else {
-            value_cap <- value_cap[1:2]
-        }
-
-        if (any(is.na(value_cap))) {
-            value_cap <- c(observed_min, observed_max)
-        }
-
-        scale_limits <- sort(value_cap)
-    } else {
-        scale_limits <- range(values, na.rm = TRUE)
-    }
-
-    if (scale_limits[2] == scale_limits[1]) {
-        scale_limits[2] <- scale_limits[1] * 1.05
-    }
+    scale_limits <- continuous_color_domain(values, value_cap = value_cap, expand_constant = TRUE)
 
     breaks <- round(seq(
         from = scale_limits[1],
@@ -550,31 +567,12 @@ color_ggplot <- function(embedding,
     }
     is_continuous <- !(is.factor(color_info) || is.character(color_info))
 
-    if (is_continuous && !is.null(value_cap) && !all(is.na(value_cap))) {
-        observed_min <- min(color_info, na.rm = TRUE)
-        observed_max <- max(color_info, na.rm = TRUE)
-
-        if (length(value_cap) == 1) {
-            value_cap <- c(observed_min, value_cap)
-        } else {
-            value_cap <- value_cap[1:2]
-        }
-
-        if (any(is.na(value_cap))) {
-            value_cap <- c(observed_min, observed_max)
-        }
-
-        value_cap <- sort(value_cap)
-        color_info <- pmin(color_info, value_cap[2])
-        color_info <- pmax(color_info, value_cap[1])
-    }
-
     continuous_scale_limits <- NULL
     if (is_continuous) {
+        continuous_scale_limits <- continuous_color_domain(color_info, value_cap = value_cap)
         if (!is.null(value_cap) && !all(is.na(value_cap))) {
-            continuous_scale_limits <- c(value_cap[1], value_cap[2])
-        } else {
-            continuous_scale_limits <- range(color_info, na.rm = TRUE)
+            color_info <- pmin(color_info, continuous_scale_limits[2])
+            color_info <- pmax(color_info, continuous_scale_limits[1])
         }
     }
 
@@ -665,7 +663,8 @@ color_ggplot <- function(embedding,
 
     if (is_continuous) {
         if (continuous_scale_limits[2] == continuous_scale_limits[1]) {
-            continuous_scale_limits[2] <- continuous_scale_limits[1] * 1.05
+            bump <- if (continuous_scale_limits[1] == 0) 1 else abs(continuous_scale_limits[1]) * 0.05
+            continuous_scale_limits[2] <- continuous_scale_limits[1] + bump
         }
         continuous_breaks <- continuous_legend_breaks(
             values = color_info,
@@ -803,27 +802,7 @@ only_legend_plot <- function(unique_values,
             bar_margins <- c(vertical_margin, 0, vertical_margin, 0)
         }
         graphics::par(mai = bar_margins)
-        if (!is.null(value_cap) && !all(is.na(value_cap))) {
-            observed_min <- min(color_info, na.rm = TRUE)
-            observed_max <- max(color_info, na.rm = TRUE)
-
-            if (length(value_cap) == 1) {
-                value_cap <- c(observed_min, value_cap)
-            } else {
-                value_cap <- value_cap[1:2]
-            }
-
-            if (any(is.na(value_cap))) {
-                value_cap <- c(observed_min, observed_max)
-            }
-
-            value_cap <- sort(value_cap)
-            color_info <- pmin(color_info, value_cap[2])
-            color_info <- pmax(color_info, value_cap[1])
-            unique_values <- value_cap
-        } else {
-            unique_values <- c(min(color_info), max(color_info))
-        }
+        unique_values <- continuous_color_domain(color_info, value_cap = value_cap)
     } else {
         graphics::par(mar = c(0, 0, 0, 0))
         # calculate space needed for the legend
@@ -931,35 +910,16 @@ color_plot2 <- function(embedding,
         }
     }
 
-    if (is_continuous && !is.null(value_cap) && !all(is.na(value_cap))) {
-        observed_min <- min(color_info, na.rm = TRUE)
-        observed_max <- max(color_info, na.rm = TRUE)
-
-        if (length(value_cap) == 1) {
-            value_cap <- c(observed_min, value_cap)
-        } else {
-            value_cap <- value_cap[1:2]
-        }
-
-        if (any(is.na(value_cap))) {
-            value_cap <- c(observed_min, observed_max)
-        }
-
-        value_cap <- sort(value_cap)
-        color_info <- pmin(color_info, value_cap[2])
-        color_info <- pmax(color_info, value_cap[1])
-    }
-
     continuous_scale_min <- NULL
     continuous_scale_max <- NULL
     if (is_continuous) {
-        if (is.null(value_cap) || all(is.na(value_cap))) {
-            continuous_scale_max <- max(color_info, na.rm = TRUE)
-            continuous_scale_min <- min(color_info, na.rm = TRUE)
-        } else {
-            continuous_scale_max <- value_cap[2]
-            continuous_scale_min <- value_cap[1]
+        domain <- continuous_color_domain(color_info, value_cap = value_cap)
+        if (!is.null(value_cap) && !all(is.na(value_cap))) {
+            color_info <- pmin(color_info, domain[2])
+            color_info <- pmax(color_info, domain[1])
         }
+        continuous_scale_min <- domain[1]
+        continuous_scale_max <- domain[2]
     }
 
     if (!is_continuous && !is_logical) {
@@ -1745,7 +1705,7 @@ calculate_markers <- function(expression_matrix,
                               check_cells_set_diff = TRUE) {
     rowMeans_function <- base::rowMeans
     rowSums_function <- base::rowSums
-    if (inherits(expression_matrix, "dgCMatrix")) {
+    if (inherits(expression_matrix, "Matrix")) {
         rowMeans_function <- Matrix::rowMeans
         rowSums_function <- Matrix::rowSums
     }
@@ -1937,7 +1897,7 @@ calculate_markers <- function(expression_matrix,
     avg_expr_group1 <- avg_expr_group1[mask]
 
     if (is.null(rank_matrix)) {
-        dense_expr <- if (inherits(expression_matrix, "dgCMatrix")) {
+        dense_expr <- if (inherits(expression_matrix, "Matrix")) {
             as.matrix(expression_matrix)
         } else {
             expression_matrix

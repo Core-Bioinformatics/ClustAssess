@@ -51,17 +51,23 @@ make_pca_matrix_processing <- function(actual_npcs = 30,
                                        scale. = FALSE,
                                        seed = 1L,
                                        ...) {
-    if (!is.numeric(actual_npcs) || length(actual_npcs) != 1 || is.na(actual_npcs)) {
+    if (!is.numeric(actual_npcs) || length(actual_npcs) != 1L || !is.finite(actual_npcs)) {
         stop("actual_npcs parameter should be a single numeric value")
     }
-    actual_npcs <- as.integer(actual_npcs)
     if (actual_npcs < 1) {
         stop("actual_npcs parameter should be at least 1")
     }
+    if (actual_npcs != floor(actual_npcs) || actual_npcs > .Machine$integer.max) {
+        stop("actual_npcs parameter should be a single positive 32-bit integer")
+    }
+    actual_npcs <- as.integer(actual_npcs)
 
     method <- match.arg(method)
-    if (!is.numeric(seed) || length(seed) != 1 || is.na(seed)) {
+    if (!is.numeric(seed) || length(seed) != 1L || !is.finite(seed)) {
         stop("seed parameter should be a single numeric value")
+    }
+    if (seed != floor(seed) || seed < -.Machine$integer.max || seed > .Machine$integer.max) {
+        stop("seed parameter should be a single finite 32-bit integer")
     }
     seed <- as.integer(seed)
     extra_arguments <- list(...)
@@ -89,6 +95,15 @@ make_pca_matrix_processing <- function(actual_npcs = 30,
             stop("dt_mtx parameter should be a matrix")
         }
 
+        if (!is.numeric(actual_npcs) || length(actual_npcs) != 1L || !is.finite(actual_npcs)) {
+            stop("actual_npcs parameter should be a single numeric value")
+        }
+        if (actual_npcs < 1) {
+            stop("actual_npcs parameter should be at least 1")
+        }
+        if (actual_npcs != floor(actual_npcs) || actual_npcs > .Machine$integer.max) {
+            stop("actual_npcs parameter should be a single positive 32-bit integer")
+        }
         npc <- min(as.integer(actual_npcs), nrow(dt_mtx) - 1, ncol(dt_mtx))
         if (method == "irlba") {
             npc <- min(npc, ncol(dt_mtx) - 1)

@@ -1781,7 +1781,7 @@ server_comparison_metadata_panel <- function(id) {
                             only_legend_plot(
                                 unique_values = unique_values,
                                 color_values = color_values,
-                                color_info = pd$color_info,
+                                color_info = pd$color_info[mask],
                                 plt_width = plt_height(),
                                 text_size = input$metadata_legend_size,
                                 n_values_cont = nvalues_cont
@@ -1827,13 +1827,15 @@ server_comparison_metadata_panel <- function(id) {
                                 )
                             ))
                     } else {
+                        masked_vals <- pd$color_info[mask]
+                        domain <- continuous_color_domain(masked_vals)
                         breaks <- continuous_legend_breaks(
-                            values = pd$color_info,
+                            values = masked_vals,
                             nvalues_cont = nvalues_cont
                         )
                         ggplot_obj <- ggplot_obj +
                             # ggplot2::scale_colour_gradientn(colours = viridis::viridis(50)) +
-                            ggplot2::scale_colour_gradientn(colours = paletteer::paletteer_c("viridis::viridis", 50), breaks = breaks) +
+                            ggplot2::scale_colour_gradientn(colours = paletteer::paletteer_c("viridis::viridis", 50), limits = domain, breaks = breaks) +
                             ggplot2::guides(colour = ggplot2::guide_colourbar(barwidth = grid::unit(input$width_metadata * 3 / 4, "inches")))
                     }
 
@@ -2002,15 +2004,11 @@ server_comparison_gene_panel <- function(id) {
                         color_values <- function(n) {
                             grDevices::colorRampPalette(c("grey85", paletteer::paletteer_d("RColorBrewer::OrRd")))(n)
                         }
-                        if (length(input$gene_expr) > 1) {
+                        if (length(input$gene_expr) > 1 || expr_threshold > 0) {
                             unique_values <- c("other", "cells above threshold")
                             color_values <- c("FALSE" = "lightgray", "TRUE" = "red")
-                            used_matrix <- matrixStats::colSums2(used_matrix > expr_threshold) >= (length(input$gene_expr) - relaxation)
-                        } else if (expr_threshold > 0) {
-                            unique_values <- c("other", "cells above threshold")
-                            color_values <- c("FALSE" = "lightgray", "TRUE" = "red")
-                            used_matrix <- used_matrix > expr_threshold
                         }
+                        used_matrix <- threshold_expression_values(used_matrix, expr_threshold, length(input$gene_expr), relaxation)
 
                         old_par <- graphics::par(mai = c(0.1, 0, 0.1, 0))
                         text_height <- graphics::strheight("TE\nXT\n", units = "inches", cex = input$gene_legend_size)
@@ -2081,15 +2079,11 @@ server_comparison_gene_panel <- function(id) {
                             color_values <- function(n) {
                                 grDevices::colorRampPalette(c("grey85", paletteer::paletteer_d("RColorBrewer::OrRd")))(n)
                             }
-                            if (length(input$gene_expr) > 1) {
+                            if (length(input$gene_expr) > 1 || expr_threshold > 0) {
                                 unique_values <- c("other", "cells above threshold")
                                 color_values <- c("#e3e3e3", "red")
-                                used_matrix <- matrixStats::colSums2(used_matrix > expr_threshold) >= (length(input$gene_expr) - relaxation)
-                            } else if (expr_threshold > 0) {
-                                unique_values <- c("other", "cells above threshold")
-                                color_values <- c("#e3e3e3", "red")
-                                used_matrix <- used_matrix > expr_threshold
                             }
+                            used_matrix <- threshold_expression_values(used_matrix, expr_threshold, length(input$gene_expr), relaxation)
 
 
                             only_legend_plot(
@@ -2121,14 +2115,11 @@ server_comparison_gene_panel <- function(id) {
                     color_values <- function(n) {
                         grDevices::colorRampPalette(c("grey85", paletteer::paletteer_d("RColorBrewer::OrRd")))(n)
                     }
-                    if (length(input$gene_expr) > 1) {
+                    if (length(input$gene_expr) > 1 || input$expr_threshold > 0) {
                         unique_values <- c("other", "cells above threshold")
                         color_values <- c("other" = "lightgray", "cells above threshold" = "red")
-                        used_matrix <- factor(ifelse(matrixStats::colSums2(used_matrix > input$expr_threshold) >= (length(input$gene_expr) - input$relaxation), "cells above threshold", "other"), levels = unique_values)
-                    } else if (input$expr_threshold > 0) {
-                        unique_values <- c("other", "cells above threshold")
-                        color_values <- c("other" = "lightgray", "cells above threshold" = "red")
-                        used_matrix <- factor(ifelse(used_matrix > input$expr_threshold, "cells above threshold", "other"), levels = unique_values)
+                        expr_mask <- threshold_expression_values(used_matrix, input$expr_threshold, length(input$gene_expr), input$relaxation)
+                        used_matrix <- factor(ifelse(expr_mask, "cells above threshold", "other"), levels = unique_values)
                     } else {
                         used_matrix <- as.numeric(used_matrix)
                     }
@@ -2286,7 +2277,7 @@ server_comparison_gene_panel <- function(id) {
 
                     tmp_dir <- tempfile(pattern = "gene_plots_")
                     dir.create(tmp_dir, recursive = TRUE, showWarnings = FALSE)
-                    on.exit(unlink(tmp_dir, recursive = TRUE), add = TRUE)
+                    on.exit(unlink(tmp_dir, recursive = TRUE, expand = FALSE), add = TRUE)
 
                     pdf_files <- vapply(input$gene_expr, FUN.VALUE = character(1), FUN = function(gene_name) {
                         safe_gene <- gsub("[^A-Za-z0-9._-]", "_", gene_name)

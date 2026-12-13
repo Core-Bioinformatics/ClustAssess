@@ -219,6 +219,10 @@ double calculate_pac_cpp(IntegerMatrix indicator,
       connectivity.ncol() != n_samples) {
     stop("indicator and connectivity must be square matrices of the same dimensions.");
   }
+  if (!R_finite(lower_lim) || !R_finite(upper_lim) ||
+      lower_lim < 0.0 || upper_lim > 1.0 || lower_lim >= upper_lim) {
+    stop("lower_lim and upper_lim must be finite values with 0 <= lower_lim < upper_lim <= 1.");
+  }
   if (n_samples <= 1) {
     return 0.0;
   }
@@ -228,10 +232,17 @@ double calculate_pac_cpp(IntegerMatrix indicator,
   for (int i_cell = 0; i_cell < (n_samples - 1); i_cell++) {
     for (int j_cell = (i_cell + 1); j_cell < n_samples; j_cell++) {
 
-      // make sure we don't divide by zero
+      // make sure we don't divide by zero or accept NA/negative counts
       const int ind = indicator(i_cell, j_cell);
-      if (ind != 0) {
-        const double cell_fraction = connectivity(i_cell, j_cell) /
+      if (ind == NA_INTEGER || ind < 0) {
+        stop("indicator entries must be non-negative non-missing integers.");
+      }
+      if (ind > 0) {
+        const double conn_val = connectivity(i_cell, j_cell);
+        if (!R_finite(conn_val)) {
+          stop("connectivity entries must be finite.");
+        }
+        const double cell_fraction = conn_val /
           static_cast<double>(ind);
 
         if (cell_fraction > lower_lim && cell_fraction < upper_lim) {

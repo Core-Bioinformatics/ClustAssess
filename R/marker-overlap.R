@@ -85,11 +85,23 @@ marker_overlap <- function(markers1,
                            overlap_type = "jsi",
                            rank_by = "-p_val",
                            use_sign = TRUE) {
+    overlap_type <- match.arg(overlap_type, c("jsi", "intersect"))
     if (length(clustering1) != length(clustering2)) {
         stop("clustering1 and clustering2 must have the same length.")
     }
+    names1 <- names(clustering1)
+    names2 <- names(clustering2)
+    if (!is.null(names1) && !is.null(names2)) {
+        validate_cell_ids(names1, "names(clustering1)")
+        validate_cell_ids(names2, "names(clustering2)")
+        idx <- match(names1, names2)
+        if (anyNA(idx)) {
+            stop("Cell names of clustering1 and clustering2 do not match.")
+        }
+        clustering2 <- clustering2[idx]
+    }
     overlap.vals <- rep(0, length(clustering1))
-    names(overlap.vals) <- names(clustering1)
+    names(overlap.vals) <- names1
 
     # extract top n markers
     markers1 <- markers1 %>%
@@ -129,12 +141,14 @@ marker_overlap <- function(markers1,
     c2_names <- names(genes_by_c2)
 
     # compare every cluster in clustering1 with every cluster in clustering2
-    for (c1 in unique(clustering1)) {
-        cells.in.c1 <- (clustering1 == c1)
+    u1 <- unique(clustering1[!is.na(clustering1)])
+    u2 <- unique(clustering2[!is.na(clustering2)])
+    for (c1 in u1) {
+        cells.in.c1 <- !is.na(clustering1) & (clustering1 == c1)
         idx1 <- match(as.character(c1), c1_names)
         discr1 <- if (is.na(idx1)) character(0) else genes_by_c1[[idx1]]
-        for (c2 in unique(clustering2)) {
-            cells.in.c2 <- (clustering2 == c2)
+        for (c2 in u2) {
+            cells.in.c2 <- !is.na(clustering2) & (clustering2 == c2)
             cells.in.both <- cells.in.c1 & cells.in.c2
             if (any(cells.in.both)) {
                 idx2 <- match(as.character(c2), c2_names)

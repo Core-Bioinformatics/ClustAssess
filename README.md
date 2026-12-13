@@ -81,8 +81,8 @@ detection to obtain the clustering. This pipeline is available in multiple
 single-cell toolkits, including Seurat, Monocle v3, and SCANPY.
 ClustAssess provides several methods to assess the stability of parameter
 choices that influence the final clustering, for example to evaluate feature
-sets, we use `get_feature_stability_object`, and plot the results with
-`plot_feature_stability_boxplot`:
+sets, we use `assess_feature_stability`, and plot the results with
+`plot_feature_overall_stability_boxplot`:
 
 <img src=https://core-bioinformatics.github.io/ClustAssess/articles/stability-pipeline-description_files/figure-html/stab_boxplot-1.png width=80%/>
 
@@ -97,7 +97,7 @@ vignette](https://core-bioinformatics.github.io/ClustAssess/articles/stability-p
 Another feature of the package consists in providing a Shiny application where
 the user can interactively visualize the stability assessment of the clustering
 and perform some downstream analysis steps on the dataset without prior R
-knwoledge. The application is divided into three major components:
+knowledge. The application is divided into three major components:
 - Stability Assessments: the user is presented with the assessment of the
 clustering stability for each of the three steps of the PhenoGraph pipeline.
 This component is structured in three tabs, one for each step. The user is 
@@ -112,7 +112,7 @@ metadata association heatmaps (C). The biological interpretation is enhanced by
 the possibility of identifying the marker genes for each cluster (F) and the
 enrichment analysis of the detected differentially expressed genes (H). The app
 allows custom annotation of the clusters and the already existing metadata (D).
-- Sandbox: this tab provides more flexibility for the user in temrs of the
+- Sandbox: this tab provides more flexibility for the user in terms of the
 selected configuration. This approach is available, but not encouraged, as the
 results might not be stable and reproducible. This tab also contains elements
 such as panels for changing the colourscheme of the figures.
@@ -129,7 +129,7 @@ To assess clustering robustness, the proportion of ambiguously clustered pairs
 recorded across various numbers of clusters, *k*. The lower the PAC, the stabler
 the clustering for that *k*.
 
-ClustAssess uses a heirarchical clustering as base for the consensus clustering,
+ClustAssess uses a hierarchical clustering as base for the consensus clustering,
 and an optimized Rcpp [2] implementation to compute the PAC values. To
 calculate PAC, we write:
 
@@ -141,7 +141,7 @@ iterations:
 
 <img src=https://core-bioinformatics.github.io/ClustAssess/articles/ClustAssess_files/figure-html/pac-1.png width=80%/>
 
-As the curves have evened out, we surmize that PAC has converged in this case.
+As the curves have evened out, we surmise that PAC has converged in this case.
 If the PAC has not converged, increase the `n_reps` value.
 
 If the dataset contains >1000 elements, we recommend calculating a geometric
@@ -233,7 +233,7 @@ devtools::install_github("Jiefei-Wang/SharedObject")
 To manually install the packages that are exclusively used to build the vignettes, please use the following commands:
 ```r
 devtools::install_github('satijalab/seurat-data')
-install.packages(c("harmony", "Signac"))
+install.packages(c("harmony", "Signac", "e1071", "dbscan", "dendextend"))
 BiocManager::install("Rsamtools")
 ```
 

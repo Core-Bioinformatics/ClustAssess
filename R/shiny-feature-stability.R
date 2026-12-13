@@ -734,15 +734,11 @@ server_dimensionality_distribution <- function(id) {
                         color_values <- function(n) {
                             grDevices::colorRampPalette(c("grey85", paletteer::paletteer_d("RColorBrewer::OrRd")))(n)
                         }
-                        if (length(input$gene_expr) > 1) {
+                        if (length(input$gene_expr) > 1 || expr_threshold > 0) {
                             unique_values <- c("other", "cells above threshold")
                             color_values <- c("FALSE" = "lightgray", "TRUE" = "red")
-                            used_matrix <- matrixStats::colSums2(used_matrix > expr_threshold) >= (length(input$gene_expr) - relaxation)
-                        } else if (expr_threshold > 0) {
-                            unique_values <- c("other", "cells above threshold")
-                            color_values <- c("FALSE" = "lightgray", "TRUE" = "red")
-                            used_matrix <- used_matrix > expr_threshold
                         }
+                        used_matrix <- threshold_expression_values(used_matrix, expr_threshold, length(input$gene_expr), relaxation)
 
                         old_par <- graphics::par(mai = c(0.1, 0, 0.1, 0))
                         text_height <- graphics::strheight("TE\nXT\n", units = "inches", cex = input$gene_legend_size)
@@ -944,15 +940,11 @@ server_dimensionality_distribution <- function(id) {
                             color_values <- function(n) {
                                 grDevices::colorRampPalette(c("grey85", paletteer::paletteer_d("RColorBrewer::OrRd")))(n)
                             }
-                            if (length(input$gene_expr) > 1) {
+                            if (length(input$gene_expr) > 1 || expr_threshold > 0) {
                                 unique_values <- c("other", "cells above threshold")
                                 color_values <- c("#e3e3e3", "red")
-                                used_matrix <- matrixStats::colSums2(used_matrix > expr_threshold) >= (length(input$gene_expr) - relaxation)
-                            } else if (expr_threshold > 0) {
-                                unique_values <- c("other", "cells above threshold")
-                                color_values <- c("#e3e3e3", "red")
-                                used_matrix <- used_matrix > expr_threshold
                             }
+                            used_matrix <- threshold_expression_values(used_matrix, expr_threshold, length(input$gene_expr), relaxation)
 
 
                             only_legend_plot(

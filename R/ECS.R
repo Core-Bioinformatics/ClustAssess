@@ -3,6 +3,13 @@
 #' @importFrom methods new
 NULL
 
+validate_ecs_alpha <- function(alpha) {
+    if (!is.numeric(alpha) || length(alpha) != 1L || !is.finite(alpha) || alpha < 1e-6 || alpha >= 1) {
+        stop("alpha must be a single finite numeric value in [1e-6, 1) (strictly between 0 and 1, bounded away from 0 for numerical stability).")
+    }
+    invisible(alpha)
+}
+
 #' The Element-Centric Clustering Similarity
 #'
 #' @description Calculates the average element-centric similarity between two
@@ -75,14 +82,13 @@ element_sim <- function(clustering1,
                         ppr_implementation_cl2 = "prpack",
                         dist_rescaled_cl2 = FALSE,
                         row_normalize_cl2 = TRUE) {
+    validate_ecs_alpha(alpha)
     if (inherits(clustering1, c("numeric", "integer", "factor", "character")) &&
         inherits(clustering2, c("numeric", "integer", "factor", "character"))) {
         if (length(clustering1) != length(clustering2)) {
             stop("clustering1 and clustering2 do not have the same length.")
         }
-        if (any(names(clustering1) != names(clustering2))) {
-            stop("Not all elements of clustering1 and clustering2 are the same.")
-        }
+        validate_clustering_element_names(list(clustering1, clustering2))
 
         # As in 1.2.0: the mean of the per-element scores when either vector
         # has character labels, and the native average otherwise.
@@ -186,6 +192,7 @@ element_sim_elscore <- function(clustering1,
                                 ppr_implementation_cl2 = "prpack",
                                 dist_rescaled_cl2 = FALSE,
                                 row_normalize_cl2 = TRUE) {
+    validate_ecs_alpha(alpha)
     # if both clusterings are membership vectors, calculate the ecs without
     # creating a Clustering object
     if (inherits(clustering1, c("numeric", "integer", "factor", "character")) &&
@@ -193,9 +200,7 @@ element_sim_elscore <- function(clustering1,
         if (length(clustering1) != length(clustering2)) {
             stop("clustering1 and clustering2 do not have the same length.")
         }
-        if (any(names(clustering1) != names(clustering2))) {
-            stop("Not all elements of clustering1 and clustering2 are the same.")
-        }
+        validate_clustering_element_names(list(clustering1, clustering2))
 
         pair <- flat_labels_as_compared(list(clustering1, clustering2))
         if (has_character_labels(pair)) {
@@ -212,6 +217,8 @@ element_sim_elscore <- function(clustering1,
         names(node.scores) <- names(clustering1)
         return(node.scores)
     }
+
+    validate_clustering_element_names(list(clustering1, clustering2))
 
     if (inherits(clustering1, "hclust")) {
         clustering1 <- create_clustering(
@@ -260,8 +267,6 @@ element_sim_elscore <- function(clustering1,
     # Make sure clusterings are comparable
     if (clustering1@n_elements != clustering2@n_elements) {
         stop("clustering1 and clustering2 do not have the same length.")
-    } else if (any(names(clustering1) != names(clustering2))) {
-        stop("Not all elements of clustering1 and clustering2 are the same.")
     }
 
     # use the corrected L1 similarity
@@ -498,12 +503,10 @@ make_cielg_overlapping <- function(bipartite_adj) {
         stop("Every element of clustering_result must be in at least one cluster.")
     }
 
-    proj1 <- diag(x = 1 / row_sums, nrow = nrow(bipartite_adj)) %*%
-        bipartite_adj
-
-    proj2 <- bipartite_adj %*%
-        diag(x = 1 / col_sums, nrow = ncol(bipartite_adj))
-    projected_adj <- proj1 %*% t(proj2)
+    bipartite_sparse <- as_dgc_matrix(bipartite_adj)
+    proj1 <- Matrix::Diagonal(x = 1 / row_sums) %*% bipartite_sparse
+    proj2 <- bipartite_sparse %*% Matrix::Diagonal(x = 1 / col_sums)
+    projected_adj <- proj1 %*% Matrix::t(proj2)
 
     cielg <- igraph::graph_from_adjacency_matrix(projected_adj,
         weighted = TRUE,
@@ -518,6 +521,9 @@ get_linkage_dist <- function(hierarchical_clustering, dist_rescaled) {
 
     if (dist_rescaled) {
         maxdist <- max(hierarchical_clustering$height)
+        if (!is.finite(maxdist) || maxdist == 0) {
+            return(rep(1, 2 * n.elements - 1))
+        }
         # add 1s at beggining to account for leaf node singleton clusters
         linkage_dist <- c(
             rep(1, n.elements),
@@ -631,26 +637,34 @@ make_cielg_hierarchical <- function(hierarchical_clustering,
         stop(paste0("rescale_path_type must be one of linkage, min or max."))
     }
 
-    # weight function for different heights
-    weight_function <- function(clust) {
-        return(exp(r * (cluster_height[clust])))
-    }
-
-    bipartite_adj <- matrix(0, nrow = n.elements, ncol = 2 * n.elements - 1)
-    for (i in seq_along(clu2elm_dict)) {
-        element_list <- clu2elm_dict[[i]]
-
-        cstrength <- weight_function(i)
-        for (el in element_list) {
-            bipartite_adj[el, i] <- cstrength
-        }
-    }
-
-    proj1 <- diag(x = 1 / rowSums(bipartite_adj), nrow = nrow(bipartite_adj)) %*%
-        bipartite_adj
-    proj2 <- bipartite_adj %*%
-        diag(x = 1 / colSums(bipartite_adj), nrow = ncol(bipartite_adj))
-    projected_adj <- proj1 %*% t(proj2)
+    cluster_lens <- lengths(clu2elm_dict)
+    elm_i <- unlist(clu2elm_dict, use.names = FALSE)
+    clu_j <- rep(seq_along(clu2elm_dict), times = cluster_lens)
+    scaled_heights <- r * cluster_height[seq_along(clu2elm_dict)]
+    edge_scaled <- scaled_heights[clu_j]
+    row_max <- vapply(
+        split(edge_scaled, factor(elm_i, levels = seq_len(n.elements))),
+        max,
+        numeric(1),
+        USE.NAMES = FALSE
+    )
+    proj1_raw <- Matrix::sparseMatrix(
+        i = elm_i,
+        j = clu_j,
+        x = exp(edge_scaled - row_max[elm_i]),
+        dims = c(n.elements, 2L * n.elements - 1L)
+    )
+    proj1 <- Matrix::Diagonal(x = 1 / Matrix::rowSums(proj1_raw)) %*%
+        proj1_raw
+    # Within each cluster column every element shares the same cluster weight,
+    # so cluster weights cancel identically in column normalization: 1 / |c|.
+    proj2 <- Matrix::sparseMatrix(
+        i = elm_i,
+        j = clu_j,
+        x = rep(1 / cluster_lens, times = cluster_lens),
+        dims = c(n.elements, 2L * n.elements - 1L)
+    )
+    projected_adj <- proj1 %*% Matrix::t(proj2)
 
     cielg <- igraph::graph_from_adjacency_matrix(projected_adj,
         weighted = TRUE,
@@ -698,6 +712,7 @@ numerical_ppr_scores <- function(cielg, clustering, ppr_implementation = "prpack
         }
     }
 
+    warned_nonconv <- FALSE
     # we have to calculate the ppr for each connected component
     comps <- igraph::components(cielg)
     for (i.comp in seq_len(comps$no)) {
@@ -733,13 +748,35 @@ numerical_ppr_scores <- function(cielg, clustering, ppr_implementation = "prpack
                 )
                 cc_ppr_scores[vertex.index, ] <- ppr_res$vector
             } else if (ppr_implementation == "power_iteration") {
-                cc_ppr_scores[vertex.index, ] <- calculate_ppr_with_power_iteration(
+                ppr_vec <- calculate_ppr_with_power_iteration(
                     W_matrix,
                     vertex.index,
                     alpha = clustering@alpha,
-                    repetition = 1000,
-                    th = 0.0001
+                    repetition = 10000L,
+                    th = 1e-8
                 )
+                if (!isTRUE(attr(ppr_vec, "converged"))) {
+                    if (!warned_nonconv) {
+                        warning(
+                            sprintf(
+                                "Power iteration PPR did not converge within 10000 iterations at alpha = %g; falling back to 'prpack'.",
+                                clustering@alpha
+                            ),
+                            call. = FALSE
+                        )
+                        warned_nonconv <- TRUE
+                    }
+                    pers <- rep(0, length = length(members))
+                    pers[vertex.index] <- 1
+                    ppr_vec <- igraph::page_rank(clustergraph,
+                        directed = TRUE,
+                        weights = NULL,
+                        damping = clustering@alpha,
+                        personalized = pers,
+                        algo = "prpack"
+                    )$vector
+                }
+                cc_ppr_scores[vertex.index, ] <- as.numeric(ppr_vec)
             }
 
             # the other vertices in a symmetric hierarchical group are permutations of that solution
@@ -790,29 +827,33 @@ validate_clustering_element_names <- function(object_list) {
 
 # utility function to get a row-normalized sparse transition matrix
 get_sparse_transition_matrix <- function(graph) {
-    transition_matrix <- igraph::as_adjacency_matrix(graph, attr = "weight", sparse = FALSE)
-    transition_matrix <- diag(x = 1 / rowSums(transition_matrix), nrow = nrow(transition_matrix)) %*%
-        transition_matrix
-    return(transition_matrix)
+    transition_matrix <- igraph::as_adjacency_matrix(graph, attr = "weight", sparse = TRUE)
+    row_sums <- Matrix::rowSums(transition_matrix)
+    row_sums[row_sums == 0] <- 1
+    Matrix::Diagonal(x = 1 / row_sums) %*% transition_matrix
 }
 
-# power iteration calculation of PPR
+# power iteration calculation of PPR with contraction-factor L1 error bound:
+# ||p_{t+1} - p*||_1 <= (alpha / (1 - alpha)) * ||p_{t+1} - p_t||_1
 calculate_ppr_with_power_iteration <- function(W_matrix, index, alpha = 0.9,
-                                               repetition = 1000, th = 1e-4) {
+                                               repetition = 10000L, th = 1e-8) {
+    validate_ecs_alpha(alpha)
     total_length <- nrow(W_matrix)
-    e_s <- matrix(0, nrow = 1, ncol = total_length)
-    e_s[1, index] <- 1
-    p <- matrix(0, nrow = 1, ncol = total_length)
-    p[1, index] <- 1
-    for (i in 1:repetition) {
-        new_p <- ((1 - alpha) * e_s) + ((alpha) * (p %*% W_matrix))
-        if (max(abs(new_p - p)) < th) {
+    e_s <- numeric(total_length)
+    e_s[index] <- 1
+    p <- e_s
+    converged <- FALSE
+    error_scale <- alpha / (1 - alpha)
+    for (i in seq_len(repetition)) {
+        new_p <- ((1 - alpha) * e_s) + (alpha * as.numeric(p %*% W_matrix))
+        if (error_scale * sum(abs(new_p - p)) < th) {
             p <- new_p
+            converged <- TRUE
             break
         }
         p <- new_p
     }
-
+    attr(p, "converged") <- converged
     return(p)
 }
 
@@ -877,6 +918,7 @@ element_sim_matrix <- function(clustering_list,
     }
 
     # check if all objects are flat disjoint membership vectors
+    validate_ecs_alpha(alpha)
     are_all_flat_disjoint <- sapply(clustering_list, function(x) {
         inherits(x, c("numeric", "integer", "factor", "character"))
     })
@@ -1010,14 +1052,21 @@ element_sim_matrix_flat_disjoint <- function(mb_list,
     # Calculate the ecs between every pair of partitions. Use the registered
     # parallel backend when present; otherwise avoid foreach's sequential
     # overhead.
-    if (isTRUE(use_parallel)) {
+    use_parallel_workers <- isTRUE(use_parallel) &&
+        foreach::getDoParWorkers() > 1L &&
+        workers_have_native_clustassess()
+    if (isTRUE(use_parallel) && foreach::getDoParWorkers() > 1L && !use_parallel_workers) {
+        message("Registered parallel workers do not have the ClustAssess native library loaded; falling back to sequential execution for element_sim_matrix().")
+    }
+    if (use_parallel_workers) {
         i <- NA
         ecs_values <- foreach::foreach(
             i = seq_len(n_combinations),
-            .packages = "ClustAssess",
+            .packages = worker_packages_if_installed("ClustAssess"),
             .export = c("element_sim_elscore", "corrected_l1_mb_at_once", "corrected_l1_mb_cpp",
                         "encode_flat_disjoint_membership", "validate_flat_membership_labels",
-                        "flat_labels_as_compared", "stop_for_missing_labels", "has_character_labels"),
+                        "flat_labels_as_compared", "stop_for_missing_labels", "has_character_labels",
+                        "validate_ecs_alpha", "validate_clustering_element_names", "extract_explicit_element_names"),
             .noexport = c("my_cluster"),
             .combine = "c"
         ) %dopar% {
@@ -1422,6 +1471,11 @@ merge_partitions <- function(partition_list,
     if (length(partition_list) > 1L) {
         validate_clustering_element_names(lapply(partition_list, `[[`, "mb"))
     }
+    # Drop zero-frequency partitions before merging so unobserved partitions
+    # can never become representatives or alter approximate-merge groupings.
+    if (any(orig_freqs == 0)) {
+        partition_list <- partition_list[orig_freqs > 0]
+    }
     if (ecs_thresh == 1 && length(partition_list) > 1 && has_missing_labels(partition_list)) {
         part_list <- merge_partitions_with_missing_labels(partition_list)
     } else if (ecs_thresh == 1) {
@@ -1577,6 +1631,7 @@ element_consistency <- function(clustering_list,
     # Membership vectors are checked for missing labels when merge_partitions()
     # compares them below, as in 1.2.0.
 
+    validate_ecs_alpha(alpha)
     # check if all objects are flat disjoint membership vectors
     are_all_flat_disjoint <- sapply(clustering_list, function(x) {
         inherits(x, c("numeric", "integer", "factor", "character"))
@@ -1942,6 +1997,7 @@ element_agreement <- function(reference_clustering,
                               ppr_implementation = "prpack",
                               dist_rescaled = FALSE,
                               row_normalize = TRUE) {
+    validate_ecs_alpha(alpha)
     # check if all objects are flat disjoint membership vectors
     are_all_flat_disjoint <- sapply(clustering_list, function(x) {
         inherits(x, c("numeric", "integer", "factor", "character"))
@@ -2054,12 +2110,7 @@ create_clustering_list <- function(object_list,
                                    ppr_implementation = "prpack",
                                    dist_rescaled = FALSE,
                                    row_normalize = TRUE) {
-    obj <- NA
-    clustering_list <- foreach::foreach(
-        obj = object_list,
-        .packages = "ClustAssess",
-        .export = "create_clustering"
-    ) %dopar% {
+    build_one <- function(obj) {
         if (inherits(obj, "hclust")) {
             return(create_clustering(
                 clustering_result = obj,
@@ -2071,7 +2122,7 @@ create_clustering_list <- function(object_list,
             ))
         }
 
-        if (is.matrix(obj) | inherits(obj, "Matrix")) {
+        if (is.matrix(obj) || inherits(obj, "Matrix")) {
             return(create_clustering(
                 clustering_result = obj,
                 alpha = alpha,
@@ -2084,6 +2135,24 @@ create_clustering_list <- function(object_list,
             clustering_result = obj,
             alpha = alpha
         )
+    }
+
+    n_workers <- foreach::getDoParWorkers()
+    use_parallel <- !is.na(n_workers) && n_workers > 1L && workers_have_native_clustassess()
+    if (!is.na(n_workers) && n_workers > 1L && !use_parallel) {
+        message("Registered parallel workers do not have the ClustAssess native library loaded; falling back to sequential execution for create_clustering_list().")
+    }
+    if (!use_parallel) {
+        return(lapply(object_list, build_one))
+    }
+
+    obj <- NA
+    clustering_list <- foreach::foreach(
+        obj = object_list,
+        .packages = worker_packages_if_installed("ClustAssess"),
+        .export = "create_clustering"
+    ) %dopar% {
+        build_one(obj)
     }
 
     return(clustering_list)
@@ -2244,6 +2313,7 @@ setMethod(
 
 create_flat_disjoint_clustering <- function(clustering_result,
                                             alpha) {
+    validate_ecs_alpha(alpha)
     # disjoint partitions
     n_elements <- length(clustering_result)
 
@@ -2319,6 +2389,7 @@ create_flat_overlapping_clustering <- function(clustering_result,
                                                alpha,
                                                ppr_implementation,
                                                row_normalize) {
+    validate_ecs_alpha(alpha)
     # soft clustering
     n_elements <- nrow(clustering_result)
 
@@ -2381,6 +2452,7 @@ setMethod(
              rescale_path_type = "max",
              ppr_implementation = "prpack",
              dist_rescaled = FALSE) {
+        validate_ecs_alpha(alpha)
         # hierarchical partitions
         n_elements <- length(clustering_result$order)
 

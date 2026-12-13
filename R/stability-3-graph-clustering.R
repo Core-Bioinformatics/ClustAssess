@@ -54,7 +54,7 @@ merge_resolutions <- function(res_obj) {
         }
     }
 
-    k_vals <- stringr::str_sort(names(clusters_obj), numeric = TRUE)
+    k_vals <- sort_numeric_labels(names(clusters_obj))
     clusters_obj <- clusters_obj[k_vals]
 
     i <- 1
@@ -99,7 +99,7 @@ summarize_clustering_memberships <- function(clustering_memberships,
     }
 
     different_partitions <- different_partitions[
-        stringr::str_sort(names(different_partitions), numeric = TRUE)
+        sort_numeric_labels(names(different_partitions))
     ]
 
     # merge the partitions using the ecs threshold
@@ -221,6 +221,30 @@ assess_clustering_stability <- function(graph_adjacency_matrix,
     # TODO add leidenbase implementation for the algorithm = 4
     ncores <- foreach::getDoParWorkers()
     # check the parameters
+    if (!inherits(graph_adjacency_matrix, "igraph")) {
+        if ((!is.matrix(graph_adjacency_matrix) && !inherits(graph_adjacency_matrix, "Matrix")) ||
+            length(dim(graph_adjacency_matrix)) != 2L ||
+            nrow(graph_adjacency_matrix) < 1L ||
+            nrow(graph_adjacency_matrix) != ncol(graph_adjacency_matrix)) {
+            stop("graph_adjacency_matrix must be a non-empty square matrix (or igraph).")
+        }
+        adj_rn <- rownames(graph_adjacency_matrix)
+        adj_cn <- colnames(graph_adjacency_matrix)
+        if (!is.null(adj_rn)) {
+            validate_cell_ids(adj_rn, "rownames(graph_adjacency_matrix)")
+        }
+        if (!is.null(adj_cn)) {
+            validate_cell_ids(adj_cn, "colnames(graph_adjacency_matrix)")
+        }
+        if (!is.null(adj_rn) && !is.null(adj_cn) && !identical(adj_rn, adj_cn)) {
+            col_idx <- match(adj_rn, adj_cn)
+            if (anyNA(col_idx)) {
+                stop("rownames and colnames of graph_adjacency_matrix must contain the same cell identifiers.")
+            }
+            graph_adjacency_matrix <- graph_adjacency_matrix[, col_idx, drop = FALSE]
+        }
+    }
+
     if (!is.numeric(resolution) || any(!is.finite(resolution))) {
         stop("resolution parameter should be a finite numeric vector")
     }
@@ -230,12 +254,9 @@ assess_clustering_stability <- function(graph_adjacency_matrix,
         stop("ecs_thresh parameter should be numeric")
     }
 
-    if (!is.numeric(n_repetitions) || length(n_repetitions) != 1L || !is.finite(n_repetitions) ||
-        n_repetitions < 1 || n_repetitions != floor(n_repetitions) || n_repetitions > .Machine$integer.max) {
-        stop("n_repetitions parameter should be a positive integer")
-    }
-    # convert n_repetitions to an integer
-    n_repetitions <- as.integer(n_repetitions)
+    # create a seed sequence if it's not provided (seed_sequence overrides n_repetitions)
+    seed_sequence <- validate_seed_sequence(seed_sequence, n_repetitions)
+    n_repetitions <- length(seed_sequence)
 
     if (!is.numeric(clustering_algorithm) || length(clustering_algorithm) == 0L || !(all(clustering_algorithm %in% 1:7))) {
         stop("algorithm should be a non-empty vector of numbers between 1 and 7")
@@ -244,21 +265,6 @@ assess_clustering_stability <- function(graph_adjacency_matrix,
 
     if (!is.logical(verbose)) {
         stop("verbose parameter should be logical")
-    }
-
-    # create a seed sequence if it's not provided
-    if (is.null(seed_sequence)) {
-        seed_sequence <- seq(
-            from = 1,
-            by = 100,
-            length.out = n_repetitions
-        )
-    } else {
-        if (!is.numeric(seed_sequence) || length(seed_sequence) == 0L || any(!is.finite(seed_sequence))) {
-            stop("seed_sequence parameter should be a non-empty finite numeric vector")
-        }
-
-        seed_sequence <- as.integer(seed_sequence)
     }
 
     result_object <- list()
@@ -330,13 +336,7 @@ assess_clustering_stability <- function(graph_adjacency_matrix,
         if (n_res == 0L) {
             next
         }
-        res_labels <- as.character(resolution)
-        if (anyDuplicated(res_labels)) {
-            res_labels <- sprintf("%.17g", resolution)
-            if (anyDuplicated(res_labels)) {
-                stop("Distinct resolution values collide even at full double precision formatting.", call. = FALSE)
-            }
-        }
+        res_labels <- format_unique_resolution_labels(resolution)
         batch_size <- if (ncores <= 1L) 1L else max(as.integer(ncores), 4L)
         batch_starts <- seq.int(1L, n_res, by = batch_size)
 
@@ -523,7 +523,7 @@ plot_clustering_per_value_stability <- function(clust_object,
     melted_df <- melt_named_list(ecc_vals)
     colnames(melted_df) <- c("ecc", value_type, "method")
     melted_df$method <- factor(melted_df$method)
-    unique_vals <- stringr::str_sort(unique(melted_df[[value_type]]), numeric = TRUE)
+    unique_vals <- sort_numeric_labels(unique(melted_df[[value_type]]))
     melted_df[[value_type]] <- factor(melted_df[[value_type]], levels = unique_vals)
 
 
@@ -863,6 +863,10 @@ plot_k_resolution_corresp <- function(clust_object,
 
     appearances_df[["configuration"]] <- factor(appearances_df[["configuration"]])
     appearances_df[["number_clusters"]] <- factor(as.numeric(appearances_df[["number_clusters"]]))
+    appearances_df[["resolution_value"]] <- factor(
+        appearances_df[["resolution_value"]],
+        levels = sort_numeric_labels(unique(appearances_df[["resolution_value"]]))
+    )
 
     main_plot <- ggplot2::ggplot(
         appearances_df,
@@ -1032,9 +1036,9 @@ plot_k_n_partitions <- function(clust_object,
 
     unique_parts$configuration <- factor(unique_parts$configuration)
     unique_parts$n.clusters <- factor(unique_parts$n.clusters,
-        levels = stringr::str_sort(unique(
+        levels = sort_numeric_labels(unique(
             unique_parts$n.clusters
-        ), numeric = TRUE)
+        ))
     )
 
     main_plot <- ggplot2::ggplot(

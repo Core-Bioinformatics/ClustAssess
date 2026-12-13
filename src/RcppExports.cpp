@@ -147,6 +147,110 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// export_dir_lock_cpp
+SEXP export_dir_lock_cpp(std::string dir_path);
+RcppExport SEXP _ClustAssess_export_dir_lock_cpp(SEXP dir_pathSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< std::string >::type dir_path(dir_pathSEXP);
+    rcpp_result_gen = Rcpp::wrap(export_dir_lock_cpp(dir_path));
+    return rcpp_result_gen;
+END_RCPP
+}
+// export_dir_unlock_cpp
+void export_dir_unlock_cpp(SEXP lock_ptr);
+RcppExport SEXP _ClustAssess_export_dir_unlock_cpp(SEXP lock_ptrSEXP) {
+BEGIN_RCPP
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< SEXP >::type lock_ptr(lock_ptrSEXP);
+    export_dir_unlock_cpp(lock_ptr);
+    return R_NilValue;
+END_RCPP
+}
+// release_pinned_file_cpp
+void release_pinned_file_cpp(SEXP pin_ptr);
+RcppExport SEXP _ClustAssess_release_pinned_file_cpp(SEXP pin_ptrSEXP) {
+BEGIN_RCPP
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< SEXP >::type pin_ptr(pin_ptrSEXP);
+    release_pinned_file_cpp(pin_ptr);
+    return R_NilValue;
+END_RCPP
+}
+// file_identity_cpp
+Rcpp::CharacterVector file_identity_cpp(std::string path);
+RcppExport SEXP _ClustAssess_file_identity_cpp(SEXP pathSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< std::string >::type path(pathSEXP);
+    rcpp_result_gen = Rcpp::wrap(file_identity_cpp(path));
+    return rcpp_result_gen;
+END_RCPP
+}
+// pin_file_cpp
+Rcpp::List pin_file_cpp(std::string path, SEXP expected_id);
+RcppExport SEXP _ClustAssess_pin_file_cpp(SEXP pathSEXP, SEXP expected_idSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< std::string >::type path(pathSEXP);
+    Rcpp::traits::input_parameter< SEXP >::type expected_id(expected_idSEXP);
+    rcpp_result_gen = Rcpp::wrap(pin_file_cpp(path, expected_id));
+    return rcpp_result_gen;
+END_RCPP
+}
+// verify_hardlink_pin_cpp
+Rcpp::List verify_hardlink_pin_cpp(std::string dst, Rcpp::CharacterVector expected_id, SEXP src_pin_ptr);
+RcppExport SEXP _ClustAssess_verify_hardlink_pin_cpp(SEXP dstSEXP, SEXP expected_idSEXP, SEXP src_pin_ptrSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< std::string >::type dst(dstSEXP);
+    Rcpp::traits::input_parameter< Rcpp::CharacterVector >::type expected_id(expected_idSEXP);
+    Rcpp::traits::input_parameter< SEXP >::type src_pin_ptr(src_pin_ptrSEXP);
+    rcpp_result_gen = Rcpp::wrap(verify_hardlink_pin_cpp(dst, expected_id, src_pin_ptr));
+    return rcpp_result_gen;
+END_RCPP
+}
+// exclusive_copy_file_cpp
+Rcpp::List exclusive_copy_file_cpp(std::string src, std::string dst);
+RcppExport SEXP _ClustAssess_exclusive_copy_file_cpp(SEXP srcSEXP, SEXP dstSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< std::string >::type src(srcSEXP);
+    Rcpp::traits::input_parameter< std::string >::type dst(dstSEXP);
+    rcpp_result_gen = Rcpp::wrap(exclusive_copy_file_cpp(src, dst));
+    return rcpp_result_gen;
+END_RCPP
+}
+// unlink_if_same_file_cpp
+bool unlink_if_same_file_cpp(std::string path, Rcpp::CharacterVector expected_id, std::string quarantine_dir, SEXP pin_ptr);
+RcppExport SEXP _ClustAssess_unlink_if_same_file_cpp(SEXP pathSEXP, SEXP expected_idSEXP, SEXP quarantine_dirSEXP, SEXP pin_ptrSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< std::string >::type path(pathSEXP);
+    Rcpp::traits::input_parameter< Rcpp::CharacterVector >::type expected_id(expected_idSEXP);
+    Rcpp::traits::input_parameter< std::string >::type quarantine_dir(quarantine_dirSEXP);
+    Rcpp::traits::input_parameter< SEXP >::type pin_ptr(pin_ptrSEXP);
+    rcpp_result_gen = Rcpp::wrap(unlink_if_same_file_cpp(path, expected_id, quarantine_dir, pin_ptr));
+    return rcpp_result_gen;
+END_RCPP
+}
+// rmdir_if_empty_cpp
+bool rmdir_if_empty_cpp(std::string dir_path);
+RcppExport SEXP _ClustAssess_rmdir_if_empty_cpp(SEXP dir_pathSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< std::string >::type dir_path(dir_pathSEXP);
+    rcpp_result_gen = Rcpp::wrap(rmdir_if_empty_cpp(dir_path));
+    return rcpp_result_gen;
+END_RCPP
+}
 // pruneSNN
 Eigen::SparseMatrix<double> pruneSNN(Eigen::SparseMatrix<double> snnMatrix, double prune);
 RcppExport SEXP _ClustAssess_pruneSNN(SEXP snnMatrixSEXP, SEXP pruneSEXP) {
@@ -246,6 +350,15 @@ static const R_CallMethodDef CallEntries[] = {
     {"_ClustAssess_consensus_pac_init_cpp", (DL_FUNC) &_ClustAssess_consensus_pac_init_cpp, 4},
     {"_ClustAssess_consensus_pac_step_cpp", (DL_FUNC) &_ClustAssess_consensus_pac_step_cpp, 3},
     {"_ClustAssess_calculate_pac_cpp", (DL_FUNC) &_ClustAssess_calculate_pac_cpp, 4},
+    {"_ClustAssess_export_dir_lock_cpp", (DL_FUNC) &_ClustAssess_export_dir_lock_cpp, 1},
+    {"_ClustAssess_export_dir_unlock_cpp", (DL_FUNC) &_ClustAssess_export_dir_unlock_cpp, 1},
+    {"_ClustAssess_release_pinned_file_cpp", (DL_FUNC) &_ClustAssess_release_pinned_file_cpp, 1},
+    {"_ClustAssess_file_identity_cpp", (DL_FUNC) &_ClustAssess_file_identity_cpp, 1},
+    {"_ClustAssess_pin_file_cpp", (DL_FUNC) &_ClustAssess_pin_file_cpp, 2},
+    {"_ClustAssess_verify_hardlink_pin_cpp", (DL_FUNC) &_ClustAssess_verify_hardlink_pin_cpp, 3},
+    {"_ClustAssess_exclusive_copy_file_cpp", (DL_FUNC) &_ClustAssess_exclusive_copy_file_cpp, 2},
+    {"_ClustAssess_unlink_if_same_file_cpp", (DL_FUNC) &_ClustAssess_unlink_if_same_file_cpp, 4},
+    {"_ClustAssess_rmdir_if_empty_cpp", (DL_FUNC) &_ClustAssess_rmdir_if_empty_cpp, 1},
     {"_ClustAssess_pruneSNN", (DL_FUNC) &_ClustAssess_pruneSNN, 2},
     {"_ClustAssess_computeSNN", (DL_FUNC) &_ClustAssess_computeSNN, 3},
     {"_ClustAssess_getNNmatrix", (DL_FUNC) &_ClustAssess_getNNmatrix, 4},

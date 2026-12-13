@@ -1371,7 +1371,7 @@ shiny_ggplot_clustering_per_value_stability <- function(clust_object,
     melted_df <- melt_named_list(ecc_vals)
     colnames(melted_df) <- c("ecc", value_type, "method")
     melted_df$method <- factor(melted_df$method)
-    unique_vals <- stringr::str_sort(unique(melted_df[[value_type]]), numeric = TRUE)
+    unique_vals <- sort_numeric_labels(unique(melted_df[[value_type]]))
     lims <- as.numeric(c(unique_vals[1], unique_vals[length(unique_vals)]))
     lims <- lims - min(lims)
     melted_df[[value_type]] <- factor(melted_df[[value_type]], levels = unique_vals)
@@ -1529,7 +1529,7 @@ shiny_plot_clustering_per_value_stability_old <- function(clust_object,
     melted_df <- melt_named_list(ecc_vals)
     colnames(melted_df) <- c("ecc", "x_value", "method")
     melted_df$method <- factor(melted_df$method)
-    unique_vals <- stringr::str_sort(unique(melted_df[["x_value"]]), numeric = TRUE)
+    unique_vals <- sort_numeric_labels(unique(melted_df[["x_value"]]))
     lims <- as.numeric(c(unique_vals[1], unique_vals[length(unique_vals)]))
     lims <- lims - min(lims)
     melted_df[["x_value"]] <- factor(melted_df[["x_value"]], levels = unique_vals)
@@ -2016,9 +2016,9 @@ shiny_ggplot_k_n_partitions <- function(clust_object,
 
     unique_parts$configuration <- factor(unique_parts$configuration)
     unique_parts$n.clusters <- factor(unique_parts$n.clusters,
-        levels = stringr::str_sort(unique(
+        levels = sort_numeric_labels(unique(
             unique_parts$n.clusters
-        ), numeric = TRUE)
+        ))
     )
 
     main_plot <- ggplot2::ggplot(

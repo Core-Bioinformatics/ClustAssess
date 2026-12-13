@@ -32,6 +32,9 @@ ranking_functions <- list(
 # only the membership vector
 seurat_clustering <- function(object, resolution, seed, algorithm = 3, num_start = 10, num_iter = 10, ...) {
     if (algorithm %in% 1:3) {
+        if (!inherits(object, "dgCMatrix")) {
+            object <- as_dgc_matrix(object)
+        }
         cluster_result <- Seurat::FindClusters(
             object,
             resolution = resolution,
@@ -225,9 +228,19 @@ igraph_leiden_clustering <- function(g,
     }
     if ("partition_type" %in% names(extra_args)) {
         pt <- as.character(extra_args$partition_type)
-        if (length(pt) == 1L && grepl("CPM", pt, ignore.case = TRUE) && !identical(objective_function, "CPM")) {
+        valid_mod_pt <- c("RBConfigurationVertexPartition")
+        valid_cpm_pt <- c("CPMVertexPartition")
+        is_compatible <- length(pt) == 1L && (
+            (identical(objective_function, "modularity") && pt %in% valid_mod_pt) ||
+            (identical(objective_function, "CPM") && pt %in% valid_cpm_pt)
+        )
+        if (!is_compatible) {
             stop(
-                "partition_type specifies a CPM partition, which conflicts with igraph Leiden objective_function != 'CPM'.",
+                sprintf(
+                    "partition_type = '%s' is not compatible with igraph Leiden objective_function = '%s'.",
+                    paste(pt, collapse = ","),
+                    paste(objective_function, collapse = ",")
+                ),
                 call. = FALSE
             )
         }
@@ -362,6 +375,7 @@ leiden_graph <- function(object) {
         if (!inherits(object, "dgCMatrix")) {
             object <- as_dgc_matrix(object)
         }
+        object <- Matrix::drop0(object)
         is_nn <- all(object@x == 1)
         if (is_nn) {
             object <- igraph::graph_from_adjacency_matrix(
@@ -421,7 +435,16 @@ unshared_copy <- function(object) {
 
 prepare_clustering_functions_for_workers <- function() {
     worker_clustering_functions <- clustering_functions
-    worker_env <- new.env(parent = environment(clustering_functions))
+    worker_env <- new.env(parent = baseenv())
+
+    worker_as_dgc_matrix <- as_dgc_matrix
+    environment(worker_as_dgc_matrix) <- worker_env
+    worker_require_optional_packages <- require_optional_packages
+    environment(worker_require_optional_packages) <- worker_env
+    worker_unshared_copy <- unshared_copy
+    environment(worker_unshared_copy) <- worker_env
+    worker_remembering_leiden_graph <- remembering_leiden_graph
+    environment(worker_remembering_leiden_graph) <- worker_env
 
     worker_leiden_graph <- leiden_graph
     environment(worker_leiden_graph) <- worker_env
@@ -434,13 +457,13 @@ prepare_clustering_functions_for_workers <- function() {
     worker_igraph_leiden_clustering <- igraph_leiden_clustering
     environment(worker_igraph_leiden_clustering) <- worker_env
 
-    worker_env$as_dgc_matrix <- as_dgc_matrix
-    worker_env$require_optional_packages <- require_optional_packages
+    worker_env$as_dgc_matrix <- worker_as_dgc_matrix
+    worker_env$require_optional_packages <- worker_require_optional_packages
     worker_env$seurat_clustering <- worker_seurat_clustering
     worker_env$leiden_clustering <- worker_leiden_clustering
     worker_env$igraph_leiden_clustering <- worker_igraph_leiden_clustering
-    worker_env$leiden_graph <- remembering_leiden_graph(worker_leiden_graph, unshared_copy)
-    worker_env$igraph_leiden_graph <- remembering_leiden_graph(worker_igraph_leiden_graph, unshared_copy)
+    worker_env$leiden_graph <- worker_remembering_leiden_graph(worker_leiden_graph, worker_unshared_copy)
+    worker_env$igraph_leiden_graph <- worker_remembering_leiden_graph(worker_igraph_leiden_graph, worker_unshared_copy)
     environment(worker_clustering_functions) <- worker_env
     worker_clustering_functions
 }
@@ -470,7 +493,7 @@ rank_configs <- function(ecc_list, rank_by = "top_qt_max", return_type = "order"
 #' @param expression_matrix An expression matrix having the features on the rows
 #' and the cells on the columns.
 #' @param n_repetitions The number of repetitions of applying the pipeline with
-#' different seeds; ignored if seed_sequence is provided by the user. Defaults to `100`.
+#' different seeds; ignored if `seed_sequence` is provided by the user.
 #' @param n_neigh_sequence A sequence of the number of nearest neighbours.
 #' @param resolution_sequence A sequence of resolution values. The resolution parameter
 #' controls the coarseness of the clustering. The higher the resolution, the more
@@ -570,13 +593,19 @@ rank_configs <- function(ecc_list, rank_by = "top_qt_max", return_type = "order"
 #' entries remain the original feature-stage plotting embeddings; only the
 #' selected configuration's `umap` is replaced by a winning graph's embedding.
 #'
-#' @return A list having two fields:
+#' Native C Leiden (`clustering_algorithm = 7`, `"Leiden_igraph"`) restores the
+#' caller's `.Random.seed` after each clustering call, whereas `leidenbase`
+#' (`clustering_algorithm = 6`) retains its legacy seeded behavior across multi-start
+#' draws; both backends produce deterministic results for fixed seeds.
 #'
-#' * all - a list that contains, for each clustering method and each resolution
-#' value, the EC consistency between the partitions obtained by changing the seed
-#' * filtered - similar to `all`, but for each configuration, we determine the
-#' number of clusters that appears the most and use only the partitions with this
-#' size
+#' @return A list with class `"ClustAssess"` containing:
+#'
+#' * `feature_stability` - dimensionality-reduction stability summaries (`by_steps`,
+#'   `incremental`, and `embedding_list`) across feature sets and subset sizes.
+#' * One named entry per feature set in `features_sets`, containing the top
+#'   `n_top_configs` selected feature-size configurations (each with `pca`, `umap`
+#'   when `compute_umap_embeddings = TRUE`, `stable_config`, `nn_conn_comps`,
+#'   `nn_stability`, `adj_matrix`, and `clustering_stability`) plus `feature_list`.
 #'
 #' @export
 #' @examples
@@ -680,6 +709,13 @@ automatic_stability_assessment <- function(expression_matrix,
     }
     can_write_temp <- isTRUE(save_temp) && !is.null(temp_file)
     if (can_write_temp && file.exists(temp_file) && !is_partial_checkpoint(temp_file)) {
+        warning(
+            sprintf(
+                "Checkpoint file '%s' already exists and is not a partial ClustAssess checkpoint; leaving it untouched.",
+                temp_file
+            ),
+            call. = FALSE
+        )
         can_write_temp <- FALSE
     }
     write_checkpoint <- function(obj, partial = TRUE) {
@@ -695,10 +731,27 @@ automatic_stability_assessment <- function(expression_matrix,
         colnames(expression_matrix) <- cell_names
     }
 
+    n_top_configs <- validate_positive_int_scalar(n_top_configs, "n_top_configs")
+    if (!is.list(features_sets) || length(features_sets) == 0L) {
+        stop("features_sets must be a non-empty list with unique non-empty names.")
+    }
+    if (!is.list(steps) || length(steps) == 0L) {
+        stop("steps must be a non-empty list with unique non-empty names.")
+    }
+    validate_feature_set_names(names(features_sets), "features_sets")
+    validate_feature_set_names(names(steps), "steps")
     feature_set_names <- names(steps)
+    if (!setequal(feature_set_names, names(features_sets))) {
+        missing_in_features <- setdiff(feature_set_names, names(features_sets))
+        missing_in_steps <- setdiff(names(features_sets), feature_set_names)
+        stop(sprintf(
+            "features_sets and steps must have the same names (missing in features_sets: %s; missing in steps: %s).",
+            if (length(missing_in_features) > 0L) paste(missing_in_features, collapse = ", ") else "none",
+            if (length(missing_in_steps) > 0L) paste(missing_in_steps, collapse = ", ") else "none"
+        ))
+    }
     n_configs <- length(feature_set_names)
     total_nconfigs <- 0
-    # TODO: check if the name of the feature sets are the same with the steps
 
     # FEATURE STABILITY
     # sort the steps in an increasing order; the stable configurations keep
@@ -813,7 +866,7 @@ automatic_stability_assessment <- function(expression_matrix,
             current_features <- features_sets[[set_name]][seq_len(n_steps)]
             if (is.null(feature_stability_object$pca_list[[set_name]][[as.character(n_steps)]])) {
                 feature_matrix <- expression_matrix[current_features, , drop = FALSE]
-                feature_matrix <- if (inherits(feature_matrix, "dgCMatrix")) Matrix::t(feature_matrix) else t(feature_matrix)
+                feature_matrix <- if (inherits(feature_matrix, "Matrix")) Matrix::t(feature_matrix) else t(feature_matrix)
                 pca_emb <- align_embedding_to_cells(
                     matrix_processing(feature_matrix),
                     cell_names,

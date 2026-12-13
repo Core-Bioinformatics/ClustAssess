@@ -1076,15 +1076,11 @@ server_sandbox_gene_panel_left <- function(id) {
                     color_values <- function(n) {
                         grDevices::colorRampPalette(c("grey85", paletteer::paletteer_d("RColorBrewer::OrRd")))(n)
                     }
-                    if (length(input$gene_expr) > 1) {
+                    if (length(input$gene_expr) > 1 || input$expr_threshold > 0) {
                         unique_values <- c("other", "cells above threshold")
                         color_values <- c("FALSE" = "lightgray", "TRUE" = "red")
-                        used_matrix <- matrixStats::colSums2(used_matrix >= input$expr_threshold) == length(input$gene_expr)
-                    } else if (input$expr_threshold > 0) {
-                        unique_values <- c("other", "cells above threshold")
-                        color_values <- c("FALSE" = "lightgray", "TRUE" = "red")
-                        used_matrix <- used_matrix >= input$expr_threshold
                     }
+                    used_matrix <- threshold_expression_values(used_matrix, input$expr_threshold, length(input$gene_expr))
 
                     color_plot2(
                         embedding = side_state$umap,
@@ -1115,15 +1111,11 @@ server_sandbox_gene_panel_left <- function(id) {
                     color_values <- function(n) {
                         grDevices::colorRampPalette(c("grey85", paletteer::paletteer_d("RColorBrewer::OrRd")))(n)
                     }
-                    if (length(input$gene_expr) > 1) {
+                    if (length(input$gene_expr) > 1 || input$expr_threshold > 0) {
                         unique_values <- c("other", "cells above threshold")
                         color_values <- c("FALSE" = "lightgray", "TRUE" = "red")
-                        used_matrix <- matrixStats::colSums2(used_matrix >= input$expr_threshold) == length(input$gene_expr)
-                    } else if (input$expr_threshold > 0) {
-                        unique_values <- c("other", "cells above threshold")
-                        color_values <- c("FALSE" = "lightgray", "TRUE" = "red")
-                        used_matrix <- used_matrix >= input$expr_threshold
                     }
+                    used_matrix <- threshold_expression_values(used_matrix, input$expr_threshold, length(input$gene_expr))
 
                     with_plot_device(
                         filetypes[[input$filetype_gene]],
@@ -1222,15 +1214,11 @@ server_sandbox_gene_panel_right <- function(id) {
                     color_values <- function(n) {
                         grDevices::colorRampPalette(c("grey85", paletteer::paletteer_d("RColorBrewer::OrRd")))(n)
                     }
-                    if (length(input$gene_expr) > 1) {
+                    if (length(input$gene_expr) > 1 || input$expr_threshold > 0) {
                         unique_values <- c("other", "cells above threshold")
                         color_values <- c("FALSE" = "lightgray", "TRUE" = "red")
-                        used_matrix <- matrixStats::colSums2(used_matrix >= input$expr_threshold) == length(input$gene_expr)
-                    } else if (input$expr_threshold > 0) {
-                        unique_values <- c("other", "cells above threshold")
-                        color_values <- c("FALSE" = "lightgray", "TRUE" = "red")
-                        used_matrix <- used_matrix >= input$expr_threshold
                     }
+                    used_matrix <- threshold_expression_values(used_matrix, input$expr_threshold, length(input$gene_expr))
 
                     color_plot2(
                         embedding = side_state$umap,
@@ -1261,15 +1249,11 @@ server_sandbox_gene_panel_right <- function(id) {
                     color_values <- function(n) {
                         grDevices::colorRampPalette(c("grey85", paletteer::paletteer_d("RColorBrewer::OrRd")))(n)
                     }
-                    if (length(input$gene_expr) > 1) {
+                    if (length(input$gene_expr) > 1 || input$expr_threshold > 0) {
                         unique_values <- c("other", "cells above threshold")
                         color_values <- c("FALSE" = "lightgray", "TRUE" = "red")
-                        used_matrix <- matrixStats::colSums2(used_matrix >= input$expr_threshold) == length(input$gene_expr)
-                    } else if (input$expr_threshold > 0) {
-                        unique_values <- c("other", "cells above threshold")
-                        color_values <- c("FALSE" = "lightgray", "TRUE" = "red")
-                        used_matrix <- used_matrix >= input$expr_threshold
                     }
+                    used_matrix <- threshold_expression_values(used_matrix, input$expr_threshold, length(input$gene_expr))
 
                     with_plot_device(
                         filetypes[[input$filetype_gene]],
